@@ -30,6 +30,10 @@ type hook struct {
 	ctx      *Context
 	callback Listener
 	global   bool
+	// removed 一旦注销即置位。分发走钩子快照（见 hooksOf），
+	// 快照里已摘掉的指针仍会保留到本次分发结束；执行前必须复查
+	// 此标志，否则「前一个监听器注销了后一个」这类场景会误触发。
+	removed bool
 }
 
 // Events 事件总线。监听器通过 Fiber.Effect 注册，
@@ -114,6 +118,7 @@ func (e *Events) insert(name string, h *hook, prepend bool) {
 }
 
 func (e *Events) unregister(name string, h *hook) {
+	h.removed = true
 	hooks := e.hooks[name]
 	for i, cur := range hooks {
 		if cur == h {
@@ -159,6 +164,9 @@ func (e *Events) observe(ctx *Context, mode, name string, args []any) {
 		return
 	}
 	for _, h := range e.hooksOf("internal/dispatch", nil) {
+		if h.removed {
+			continue
+		}
 		e.invoke(ctx, "internal/dispatch", h, []any{mode, name, args, ctx})
 	}
 }
@@ -167,6 +175,9 @@ func (e *Events) observe(ctx *Context, mode, name string, args []any) {
 func (e *Events) Emit(ctx *Context, name string, args ...any) {
 	e.observe(ctx, "emit", name, args)
 	for _, h := range e.hooksOf(name, ctx.eventFilter) {
+		if h.removed {
+			continue
+		}
 		e.invoke(ctx, name, h, args)
 	}
 }
@@ -174,6 +185,9 @@ func (e *Events) Emit(ctx *Context, name string, args ...any) {
 // EmitFiltered 以显式过滤规则分发事件。
 func (e *Events) EmitFiltered(ctx *Context, name string, filter func(hookCtx *Context) bool, args ...any) {
 	for _, h := range e.hooksOf(name, filter) {
+		if h.removed {
+			continue
+		}
 		e.invoke(ctx, name, h, args)
 	}
 }
@@ -191,6 +205,9 @@ func (e *Events) invoke(ctx *Context, name string, h *hook, args []any) {
 func (e *Events) Serial(ctx *Context, name string, args ...any) any {
 	e.observe(ctx, "serial", name, args)
 	for _, h := range e.hooksOf(name, ctx.eventFilter) {
+		if h.removed {
+			continue
+		}
 		if result, err := call(h, ctx, args); err != nil {
 			e.ctx.app.logger.Error("event %q listener error: %v", name, err)
 		} else if result != nil {
@@ -204,6 +221,9 @@ func (e *Events) Serial(ctx *Context, name string, args ...any) any {
 func (e *Events) Bail(ctx *Context, name string, args ...any) any {
 	e.observe(ctx, "bail", name, args)
 	for _, h := range e.hooksOf(name, ctx.eventFilter) {
+		if h.removed {
+			continue
+		}
 		if result := h.callback(ctx, args...); result != nil {
 			return result
 		}
@@ -216,6 +236,9 @@ func (e *Events) Parallel(ctx *Context, name string, args ...any) error {
 	e.observe(ctx, "parallel", name, args)
 	var errs []error
 	for _, h := range e.hooksOf(name, ctx.eventFilter) {
+		if h.removed {
+			continue
+		}
 		if _, err := call(h, ctx, args); err != nil {
 			errs = append(errs, err)
 		}
@@ -261,9 +284,28 @@ func (e *Events) Waterfall(ctx *Context, name string, terminal func() any, args 
 	steps := make([]chainStep, len(hooks))
 	for i, h := range hooks {
 		h := h // 显式固化循环变量：闭包捕获不依赖语言版本的循环变量语义
-		steps[i] = func(call []any) any { return h.callback(ctx, call...) }
+		steps[i] = func(call []any) any {
+			// 快照中的钩子可能已被前一枚钩子注销；此时直接续链，
+			// 等价于上游 waterfall 的 while (hooks[index]?.removed) 跳过。
+			if h.removed {
+				return continueChain(call)
+			}
+			return h.callback(ctx, call...)
+		}
 	}
 	return chain(steps, terminal, args)
+}
+
+// continueChain 调用 call 末尾的 next（chain 注入的续延）。
+func continueChain(call []any) any {
+	if len(call) == 0 {
+		return nil
+	}
+	next, ok := call[len(call)-1].(func() any)
+	if !ok || next == nil {
+		return nil
+	}
+	return next()
 }
 
 // chainStep 一次链式调用的执行单元：call 以 (args..., next) 调用。
@@ -331,7 +373,12 @@ func (e *Events) runLocalUpdateHooks(ctx *Context, args ...any) any {
 	steps := make([]chainStep, len(hooks))
 	for i, h := range hooks {
 		h := h
-		steps[i] = func(call []any) any { return h.fn(ctx, call...) }
+		steps[i] = func(call []any) any {
+			if h.removed {
+				return continueChain(call)
+			}
+			return h.fn(ctx, call...)
+		}
 	}
 	return chain(steps, next, payload)
 }

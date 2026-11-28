@@ -320,6 +320,67 @@ func main() {
 	app.Wait()
 
 	// ---------------------------------------------------------------------------
+	// 事件分发边界：分发走钩子快照，但执行前复查注销标志。前一个监听器
+	// 注销的后一个不会在本次触发；分发途中新增的钩子留到下一次；Once
+	// 在递归分发下也只触发一次。
+	// ---------------------------------------------------------------------------
+
+	fmt.Println("\n== 事件分发边界：注销 / 新增 / Once ==")
+	var removed, added, onceCount int
+	app.DoSync(func(ctx *cordis.Context) {
+		mustOn := func(name string, fn cordis.Listener) {
+			if _, err := ctx.On(name, fn); err != nil {
+				fmt.Println("   on:", err)
+			}
+		}
+		var drop cordis.Dispose
+		mustOn("demo/edge", func(*cordis.Context, ...any) any {
+			drop() // 注销下一枚监听器
+			return nil
+		})
+		if d, err := ctx.On("demo/edge", func(*cordis.Context, ...any) any {
+			removed++
+			return nil
+		}); err == nil {
+			drop = d
+		} else {
+			fmt.Println("   on:", err)
+		}
+		registered := false
+		mustOn("demo/edge", func(*cordis.Context, ...any) any {
+			if !registered {
+				registered = true
+				mustOn("demo/edge", func(*cordis.Context, ...any) any {
+					added++
+					return nil
+				})
+			}
+			return nil
+		})
+
+		nested := false
+		mustOn("demo/once", func(*cordis.Context, ...any) any {
+			if !nested {
+				nested = true
+				ctx.Emit("demo/once") // 递归分发
+			}
+			return nil
+		})
+		if _, err := ctx.Once("demo/once", func(*cordis.Context, ...any) any {
+			onceCount++
+			return nil
+		}); err != nil {
+			fmt.Println("   once:", err)
+		}
+
+		ctx.Emit("demo/edge")
+		ctx.Emit("demo/edge")
+		ctx.Emit("demo/once")
+	})
+	fmt.Printf("   两次分发：被注销的监听器触发 %d 次，分发中新增的监听器触发 %d 次\n", removed, added)
+	fmt.Printf("   递归分发下 Once 监听器触发 %d 次\n", onceCount)
+
+	// ---------------------------------------------------------------------------
 	// 关闭：沿效果链级联回收——全部组件按依赖逆序完全还原环境。
 	// ---------------------------------------------------------------------------
 	fmt.Println("\n== 关闭应用 ==")

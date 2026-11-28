@@ -5,7 +5,7 @@
 **English** · [中文](README.zh-CN.md)
 
 > A pure Go implementation of the **spatiotemporal composability** component model from *[A Programming Paradigm for Spatiotemporal Composability](https://arxiv.org/abs/2608.25512)*.
-> Zero third-party dependencies · single-goroutine lock-free runtime · 91 tests green (incl. `-race`) · Apache-2.0
+> Zero third-party dependencies · single-goroutine lock-free runtime · 98 tests green (incl. `-race`) · Apache-2.0
 
 ---
 
@@ -111,18 +111,18 @@ Three layers, matching the diagram:
 | `cordis.go` | 105 | Package doc, `FiberState`, error values, `Plugin` |
 | `app.go` | 225 | `App` host, scheduler, `Wait` / `Close` |
 | `context.go` | 339 | Unified context, `Isolate` / `Intercept` derivation, `Get` / `Provide` facade |
-| `fiber.go` | 667 | State machine, epoch chasing, effects and LIFO disposal, effect introspection, local update hooks, hot config update |
+| `fiber.go` | 676 | State machine, epoch chasing, effects and LIFO disposal, effect introspection, local update hooks, hot config update |
 | `reflect.go` | 294 | Coeffect store, realm key resolution, reverse dependency index and notifications |
-| `registry.go` | 265 | `Plugin → Runtime` mapping, `Plugin` / `PluginInject` / `Inject` instantiation entry points, iteration API |
+| `registry.go` | 283 | `Plugin → Runtime` mapping, `Plugin` / `PluginInject` / `Inject` instantiation entry points, iteration API |
 | `logger.go` | 369 | Log levels, named loggers, exporters and the bounded message buffer |
-| `events.go` | 337 | Event bus (`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`) and listener routing |
+| `events.go` | 384 | Event bus (`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`) and listener routing |
 | `disposable.go` | 92 | Two-phase dispose steps and the order-preserving list |
-| `loader.go` | 970 | Declarative configuration layer: `EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
-| `example/main.go` | 333 | End-to-end example: hot reload, degradation, isolation, tree snapshots, logging, waterfall chain, timer effect, config interpolation, effect introspection |
-| `cordis_test.go` | 2171 | Core runtime tests (43 + 1 benchmark) |
+| `loader.go` | 975 | Declarative configuration layer: `EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
+| `example/main.go` | 404 | End-to-end example: hot reload, degradation, isolation, tree snapshots, logging, waterfall chain, timer effect, config interpolation, effect introspection, dispatch boundaries |
+| `cordis_test.go` | 2769 | Core runtime tests (52 + 1 benchmark) |
 | `alignment_suite_test.go` | 201 | Upstream suites ported: concurrent updates, nested plugins, commit read/write rules (3) |
 | `loader_test.go` | 887 | Loader tests (17 + 1 benchmark) |
-| `loader_events_test.go` | 413 | Loader event surface, tree snapshots, builtins, logs, nested realms (7) |
+| `loader_events_test.go` | 428 | Loader event surface, tree snapshots, builtins, logs, nested realms (7) |
 | `loader_config_test.go` | 127 | Config interpolation and the write-back `Simplify` hook (2) |
 | `logger_test.go` | 252 | Logger naming, level filtering, exporters and buffer (5) |
 | `index_internal_test.go` | 494 | Reverse index lifecycle invariants (white-box) |
@@ -138,7 +138,7 @@ Three layers, matching the diagram:
 git clone https://github.com/corecraft-io/cordis.git
 cd cordis
 
-go test ./...          # 91 tests
+go test ./...          # 98 tests
 go test -race ./...    # race detector
 go vet ./...
 go run ./example       # end-to-end demo
@@ -478,11 +478,11 @@ stateDiagram-v2
 
 ## 10. Test Coverage
 
-`go test ./...` → **91 tests pass**; `go test -race ./...` reports no races; plus 5 benchmarks (`-bench .`).
+`go test ./...` → **98 tests pass**; `go test -race ./...` reports no races; plus 5 benchmarks (`-bench .`).
 
 CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared in `go.mod`) and **stable**: `gofmt -l` must be clean, then `go vet`, `go build`, `go test -race`, the benchmarks, and an example smoke run.
 
-**Core runtime (`cordis_test.go`, 45 tests)**
+**Core runtime (`cordis_test.go`, 52 tests)**
 
 | Test | Coverage |
 | --- | --- |
@@ -521,7 +521,13 @@ CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared
 | `TestNestedPluginSnapshot` | a plugin instantiated inside `Apply` shows up as its own `Runtime` and `ctx.plugin()` effect, and cascades away |
 | `TestDispatchModesOnContext` | `Serial` stops at the first non-nil result, `Bail` propagates panics, `Parallel` aggregates errors, `Emit` ignores both |
 | `TestEffectDisposeVariants` | a nil dispose, manual dispose idempotency, and an error from `execute` reclaiming what it already produced |
-
+| `TestDispatchSkipsRemovedAndDefersAdded` | all four dispatch modes skip a listener unregistered mid-dispatch and defer listeners added mid-dispatch |
+| `TestWaterfallSkipsRemovedAndDefersAdded` | waterfall skips a removed listener but continues the chain; newly added listeners wait for the next dispatch |
+| `TestOnceFiresOnceAcrossRecursiveDispatch` | `Once` survives a recursive emit without firing twice |
+| `TestInternalUpdateSkipsRemovedLocalHook` | a local `internal/update` hook disposed by an earlier hook is skipped, while later hooks still run |
+| `TestFiberDisposeSettlesPendingAndFailed` | disposing a pending or failed fiber emits exactly one transition to `disposed` |
+| `TestUpdateValidationFailureKeepsRunningComponent` | a rejected update leaves an active fiber running with its original config |
+| `TestUpdateDroppedFailureKeepsFiberFailed` | ignoring `Update`'s error still leaves the fiber settled in `failed` |
 | `TestUpdateEventHookScope` | a non-global `internal/update` listener only intercepts its own fiber; global ones see every fiber |
 | `TestUpdateHookNoSaveAndVeto` | `noSave` reaches hooks; returning `false` vetoes config replacement and restart |
 | `TestUpdateHookDuplicateNextIsReported` | a hook misusing `next` yields an error from `Update` instead of killing the scheduler |
@@ -531,7 +537,7 @@ CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared
 | `TestEffectIterPanicReclaimsYielded` | a panic inside `iter` reclaims everything already yielded, in LIFO order, and still propagates |
 | `TestFailedFiberDoesNotReenterOnDependencyRefresh` | a failed fiber stays frozen through dependency churn; only `Update` recovers it |
 
-**Loader (`loader_test.go` 17 + `loader_events_test.go` 5)**
+**Loader (`loader_test.go` 17 + `loader_events_test.go` 7)**
 
 | Test | Coverage |
 | --- | --- |

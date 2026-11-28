@@ -40,6 +40,8 @@ var inactiveEpoch = epoch{inactive: true}
 // 以指针保存：注销时按指针摘除（函数值不可比较）。
 type localUpdateHook struct {
 	fn Listener
+	// removed 与事件 hook 同理：分发走快照，执行前须复查注销标志。
+	removed bool
 }
 
 // Fiber 是组件的运行时实例（论文 §4 的 component instance）：
@@ -608,6 +610,7 @@ func (f *Fiber) addLocalUpdate(listener Listener) Dispose {
 	h := &localUpdateHook{fn: listener}
 	f.localUpdates = append(f.localUpdates, h)
 	return func() {
+		h.removed = true
 		for i, cur := range f.localUpdates {
 			if cur == h {
 				f.localUpdates = append(f.localUpdates[:i], f.localUpdates[i+1:]...)

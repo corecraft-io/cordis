@@ -2306,6 +2306,424 @@ func TestEffectDisposeVariants(t *testing.T) {
 	}
 }
 
+// dispatchNamed 按名字调用一种分发模式，供模式表驱动用例复用。
+func dispatchNamed(ctx *cordis.Context, mode, name string) error {
+	switch mode {
+	case "emit":
+		ctx.Emit(name)
+		return nil
+	case "serial":
+		ctx.Serial(name)
+		return nil
+	case "bail":
+		ctx.Bail(name)
+		return nil
+	case "parallel":
+		return ctx.Parallel(name)
+	}
+	return fmt.Errorf("unknown dispatch mode %q", mode)
+}
+
+// 上游 events.spec.ts: 四种分发模式都必须跳过「分发途中被前一枚
+// 监听器注销」的钩子，且分发途中新增的钩子留到下一次分发。
+func TestDispatchSkipsRemovedAndDefersAdded(t *testing.T) {
+	for _, mode := range []string{"emit", "serial", "bail", "parallel"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			defer h.app.Close()
+
+			var removed, remaining, added int
+			var perr error
+			h.run(func(ctx *cordis.Context) {
+				var drop cordis.Dispose
+				if _, err := ctx.On("custom/removed", func(*cordis.Context, ...any) any {
+					drop()
+					return nil
+				}); err != nil {
+					perr = err
+					return
+				}
+				d, err := ctx.On("custom/removed", func(*cordis.Context, ...any) any {
+					removed++
+					return nil
+				})
+				if err != nil {
+					perr = err
+					return
+				}
+				drop = d
+				if _, err := ctx.On("custom/removed", func(*cordis.Context, ...any) any {
+					remaining++
+					return nil
+				}); err != nil {
+					perr = err
+					return
+				}
+
+				if _, err := ctx.On("custom/added", func(*cordis.Context, ...any) any {
+					_, err := ctx.On("custom/added", func(*cordis.Context, ...any) any {
+						added++
+						return nil
+					})
+					perr = err
+					return nil
+				}); err != nil {
+					perr = err
+				}
+			})
+			if perr != nil {
+				t.Fatal(perr)
+			}
+
+			h.run(func(ctx *cordis.Context) { perr = dispatchNamed(ctx, mode, "custom/removed") })
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			h.run(func(ctx *cordis.Context) { perr = dispatchNamed(ctx, mode, "custom/added") })
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			if removed != 0 || remaining != 1 || added != 0 {
+				t.Fatalf("first dispatch: removed=%d remaining=%d added=%d", removed, remaining, added)
+			}
+
+			h.run(func(ctx *cordis.Context) { perr = dispatchNamed(ctx, mode, "custom/added") })
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			if added != 1 {
+				t.Fatalf("second dispatch: added=%d, want 1", added)
+			}
+		})
+	}
+}
+
+// 上游 events.spec.ts: waterfall 在快照上逐级 shift，但注销标志
+// 必须执行时复查（跳过后继续走链）；新增钩子同样推迟到下一次。
+func TestWaterfallSkipsRemovedAndDefersAdded(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var removed, remaining, added int
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		var drop cordis.Dispose
+		plus := func(n *int) cordis.Listener {
+			return func(_ *cordis.Context, args ...any) any {
+				*n++
+				v, _ := args[0].(int)
+				next, _ := args[len(args)-1].(func() any)
+				out, _ := next().(int)
+				return v + out
+			}
+		}
+		if _, err := ctx.On("custom/waterfall", func(_ *cordis.Context, args ...any) any {
+			drop()
+			v, _ := args[0].(int)
+			next, _ := args[len(args)-1].(func() any)
+			out, _ := next().(int)
+			return v + out
+		}); err != nil {
+			perr = err
+			return
+		}
+		d, err := ctx.On("custom/waterfall", plus(&removed))
+		if err != nil {
+			perr = err
+			return
+		}
+		drop = d
+		if _, err := ctx.On("custom/waterfall", plus(&remaining)); err != nil {
+			perr = err
+			return
+		}
+
+		if _, err := ctx.On("custom/waterfall-added", func(_ *cordis.Context, args ...any) any {
+			_, err := ctx.On("custom/waterfall-added", plus(&added))
+			perr = err
+			v, _ := args[0].(int)
+			next, _ := args[len(args)-1].(func() any)
+			out, _ := next().(int)
+			return v + out
+		}); err != nil {
+			perr = err
+		}
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+
+	var got int
+	h.run(func(ctx *cordis.Context) {
+		out := ctx.Waterfall("custom/waterfall", func() any { return 2 }, 1)
+		got, _ = out.(int)
+	})
+	if got != 4 || removed != 0 || remaining != 1 {
+		t.Fatalf("removed listener: result=%d removed=%d remaining=%d", got, removed, remaining)
+	}
+
+	h.run(func(ctx *cordis.Context) {
+		out := ctx.Waterfall("custom/waterfall-added", func() any { return 2 }, 1)
+		got, _ = out.(int)
+	})
+	if got != 3 || added != 0 {
+		t.Fatalf("deferred listener: result=%d added=%d", got, added)
+	}
+	h.run(func(ctx *cordis.Context) {
+		out := ctx.Waterfall("custom/waterfall-added", func() any { return 2 }, 1)
+		got, _ = out.(int)
+	})
+	if got != 4 || added != 1 {
+		t.Fatalf("next dispatch: result=%d added=%d", got, added)
+	}
+}
+
+// 上游 events.spec.ts: once 的注销发生在回调入口；递归分发时，
+// 外层快照里仍留有同一枚钩子，必须靠 removed 标志避免二次触发。
+func TestOnceFiresOnceAcrossRecursiveDispatch(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var calls, nested int
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.On("custom/recursive", func(*cordis.Context, ...any) any {
+			if nested == 0 {
+				nested = 1
+				ctx.Emit("custom/recursive")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ctx.Once("custom/recursive", func(*cordis.Context, ...any) any {
+			calls++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h.run(func(ctx *cordis.Context) { ctx.Emit("custom/recursive") })
+	if nested != 1 || calls != 1 {
+		t.Fatalf("nested=%d once calls=%d, want 1/1", nested, calls)
+	}
+}
+
+// 上游 events.spec.ts: internal/update 的局部钩子链同样走快照，
+// 前一枚钩子注销的后一枚不得在本次更新里执行。
+func TestInternalUpdateSkipsRemovedLocalHook(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var removed, remaining int
+	var perr error
+	p := &cordis.Plugin{
+		Name: "local-hooks",
+		Apply: func(ctx *cordis.Context, _ any) error {
+			// 原始 internal/update 监听器必须自己调用 next 才继续链。
+			pass := func(fn func()) cordis.Listener {
+				return func(_ *cordis.Context, args ...any) any {
+					fn()
+					next, _ := args[len(args)-1].(func() any)
+					if next == nil {
+						return nil
+					}
+					return next()
+				}
+			}
+			var drop cordis.Dispose
+			if _, err := ctx.On("internal/update", pass(func() { drop() })); err != nil {
+				return err
+			}
+			d, err := ctx.On("internal/update", pass(func() { removed++ }))
+			if err != nil {
+				return err
+			}
+			drop = d
+			_, err = ctx.On("internal/update", pass(func() { remaining++ }))
+			return err
+		},
+	}
+	var f *cordis.Fiber
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Plugin(p, nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	h.run(func(ctx *cordis.Context) { perr = f.Update(map[string]any{"n": 1}) })
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if removed != 0 || remaining != 1 {
+		t.Fatalf("removed=%d remaining=%d, want 0/1", removed, remaining)
+	}
+}
+
+// 上游 fiber.spec.ts: pending 与 failed 的 fiber 被 dispose 后
+// 都直接落到 DISPOSED，且只发一次状态迁移。
+func TestFiberDisposeSettlesPendingAndFailed(t *testing.T) {
+	t.Run("pending", func(t *testing.T) {
+		h := newHarness(t)
+		defer h.app.Close()
+
+		var f *cordis.Fiber
+		var perr error
+		h.run(func(ctx *cordis.Context) {
+			f, perr = ctx.Plugin(&cordis.Plugin{
+				Name:   "starved",
+				Inject: map[string]any{"never-provided": nil},
+				Apply:  func(*cordis.Context, any) error { return nil },
+			}, nil)
+		})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if f.State() != cordis.StatePending {
+			t.Fatalf("state: %v, want pending", f.State())
+		}
+
+		var trace []string
+		h.run(func(ctx *cordis.Context) {
+			if _, err := ctx.On("internal/status", func(_ *cordis.Context, args ...any) any {
+				if len(args) >= 2 && args[0] == f {
+					from, _ := args[1].(cordis.FiberState)
+					trace = append(trace, from.String()+"->"+f.State().String())
+				}
+				return nil
+			}); err != nil {
+				perr = err
+				return
+			}
+			f.Dispose()
+		})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if f.State() != cordis.StateDisposed {
+			t.Fatalf("state: %v, want disposed", f.State())
+		}
+		if fmt.Sprint(trace) != fmt.Sprint([]string{"pending->disposed"}) {
+			t.Fatalf("transitions: %v", trace)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		h := newHarness(t)
+		defer h.app.Close()
+
+		var f *cordis.Fiber
+		var perr error
+		h.run(func(ctx *cordis.Context) {
+			f, perr = ctx.Plugin(&cordis.Plugin{
+				Name:  "boom",
+				Apply: func(*cordis.Context, any) error { return errors.New("boom") },
+			}, nil)
+		})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if f.State() != cordis.StateFailed {
+			t.Fatalf("state: %v, want failed", f.State())
+		}
+
+		var trace []string
+		h.run(func(ctx *cordis.Context) {
+			if _, err := ctx.On("internal/status", func(_ *cordis.Context, args ...any) any {
+				if len(args) >= 2 && args[0] == f {
+					from, _ := args[1].(cordis.FiberState)
+					trace = append(trace, from.String()+"->"+f.State().String())
+				}
+				return nil
+			}); err != nil {
+				perr = err
+				return
+			}
+			f.Dispose()
+		})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if f.State() != cordis.StateDisposed {
+			t.Fatalf("state: %v, want disposed", f.State())
+		}
+		if fmt.Sprint(trace) != fmt.Sprint([]string{"failed->disposed"}) {
+			t.Fatalf("transitions: %v", trace)
+		}
+	})
+}
+
+// 上游 fiber.spec.ts: 更新时配置校验失败不改变正在运行的实例。
+func TestUpdateValidationFailureKeepsRunningComponent(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	applied := 0
+	p := &cordis.Plugin{
+		Name: "validated",
+		Validate: func(config any) (any, error) {
+			m, _ := config.(map[string]any)
+			if ok, _ := m["ok"].(bool); !ok {
+				return nil, errors.New("invalid config")
+			}
+			return config, nil
+		},
+		Apply: func(*cordis.Context, any) error {
+			applied++
+			return nil
+		},
+	}
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) { f, perr = ctx.Plugin(p, map[string]any{"ok": true}) })
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	h.run(func(ctx *cordis.Context) {
+		perr = f.Update(map[string]any{"ok": false})
+	})
+	if perr == nil {
+		t.Fatal("expected validation error")
+	}
+	if f.State() != cordis.StateActive || applied != 1 {
+		t.Fatalf("state=%v applied=%d, want active/1", f.State(), applied)
+	}
+	if m, ok := f.Config().(map[string]any); !ok || m["ok"] != true {
+		t.Fatalf("config changed: %v", f.Config())
+	}
+}
+
+// 上游 fiber.spec.ts: 失败由 fiber 自己记账，调用方丢弃 Update 的
+// 错误不会把状态机留在中间态。Go 侧 Update 同步返回错误，忽略后
+// 状态仍须稳定为 FAILED（无异步 rejection 可泄漏）。
+func TestUpdateDroppedFailureKeepsFiberFailed(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	fail := false
+	p := &cordis.Plugin{
+		Name: "flaky",
+		Apply: func(*cordis.Context, any) error {
+			if fail {
+				return errors.New("boom")
+			}
+			return nil
+		},
+	}
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) { f, perr = ctx.Plugin(p, nil) })
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	h.run(func(ctx *cordis.Context) {
+		fail = true
+		_ = f.Update(map[string]any{"n": 1}) // 刻意丢弃错误
+	})
+	if f.State() != cordis.StateFailed {
+		t.Fatalf("state: %v, want failed", f.State())
+	}
+}
+
 // BenchmarkServiceNotify 度量服务上下线通知的代价：1000 个未声明
 // 该依赖的 Fiber 在场时，单次 provide/dispose 的耗时。
 // 引入倒排索引前该路径逐 fiber 全量扫描（O(全部 Fiber)）。

@@ -5,7 +5,7 @@
 [English](README.md) · **中文**
 
 > 论文《[A Programming Paradigm for Spatiotemporal Composability](https://arxiv.org/abs/2608.25512)》所提出的**时空可组合组件模型**的纯 Go 实现。
-> 零第三方依赖 · 单 goroutine 免锁运行时 · 91 项测试全绿（含 `-race`）· Apache-2.0
+> 零第三方依赖 · 单 goroutine 免锁运行时 · 98 项测试全绿（含 `-race`）· Apache-2.0
 
 ---
 
@@ -111,18 +111,18 @@ flowchart TD
 | `cordis.go` | 105 | 包文档、`FiberState`、错误值集合、`Plugin` 定义 |
 | `app.go` | 225 | `App` 宿主、单 goroutine `scheduler`、`Wait` / `Close` |
 | `context.go` | 339 | 统一上下文、`Isolate` / `Intercept` 派生、`Get` / `Provide` 门面 |
-| `fiber.go` | 667 | Fiber 状态机、`epoch` 惯性追逐、效果与 LIFO 撤销、效果自省、局部更新钩子、配置热更新 |
+| `fiber.go` | 676 | Fiber 状态机、`epoch` 惯性追逐、效果与 LIFO 撤销、效果自省、局部更新钩子、配置热更新 |
 | `reflect.go` | 294 | 协效应存储、域键解析、依赖倒排索引与变更通知（dependant-first） |
-| `registry.go` | 265 | `Plugin → Runtime` 映射、`Plugin` / `PluginInject` / `Inject` 实例化入口与遍历 API |
+| `registry.go` | 283 | `Plugin → Runtime` 映射、`Plugin` / `PluginInject` / `Inject` 实例化入口与遍历 API |
 | `logger.go` | 369 | 日志级别、命名日志器、出口与有界消息缓冲 |
-| `events.go` | 337 | 事件总线（`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`）与监听器路由 |
+| `events.go` | 384 | 事件总线（`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`）与监听器路由 |
 | `disposable.go` | 92 | 两阶段撤销步骤 `disposeStep` 与保序 `disposableList` |
-| `loader.go` | 970 | 声明式配置层：`EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
-| `example/main.go` | 333 | 端到端示例：热重载 / 降级 / 隔离域 / 全树快照 / 日志 / 洋葱链 / 定时器 / 配置插值 / 效果自省 |
-| `cordis_test.go` | 2171 | 核心运行时测试（43 项 + 1 基准） |
+| `loader.go` | 975 | 声明式配置层：`EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
+| `example/main.go` | 404 | 端到端示例：热重载 / 降级 / 隔离域 / 全树快照 / 日志 / 洋葱链 / 定时器 / 配置插值 / 效果自省 / 事件分发边界 |
+| `cordis_test.go` | 2769 | 核心运行时测试（52 项 + 1 基准） |
 | `alignment_suite_test.go` | 201 | 移植的官方用例：并发更新、嵌套插件、提交读写规则（3 项） |
 | `loader_test.go` | 887 | 声明式配置层测试（17 项 + 1 基准） |
-| `loader_events_test.go` | 413 | loader 事件面、全树快照、内置插件、日志、嵌套域（7 项） |
+| `loader_events_test.go` | 428 | loader 事件面、全树快照、内置插件、日志、嵌套域（7 项） |
 | `loader_config_test.go` | 127 | 配置插值与回写的 `Simplify` 钩子（2 项） |
 | `logger_test.go` | 252 | 日志命名、级别过滤、出口与环形缓冲（5 项） |
 | `index_internal_test.go` | 494 | 依赖倒排索引的生命周期不变量（白盒） |
@@ -138,7 +138,7 @@ flowchart TD
 git clone https://github.com/corecraft-io/cordis.git
 cd cordis
 
-go test ./...          # 91 项测试
+go test ./...          # 98 项测试
 go test -race ./...    # 竞态检测
 go vet ./...
 go run ./example       # 端到端示例，打印各入口状态
@@ -477,11 +477,11 @@ stateDiagram-v2
 
 ## 10. 测试覆盖
 
-`go test ./...` → **91 项全部通过**；`go test -race ./...` 无竞态报告；另有 5 个基准（`-bench .`）。
+`go test ./...` → **98 项全部通过**；`go test -race ./...` 无竞态报告；另有 5 个基准（`-bench .`）。
 
 CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低版本）与 **stable** 两档上执行：`gofmt -l` 零差异、`go vet`、`go build`、`go test -race`、基准运行、`go run ./example` 冒烟。
 
-**核心运行时（`cordis_test.go`，45 项）**
+**核心运行时（`cordis_test.go`，52 项）**
 
 | 测试 | 覆盖点 |
 | --- | --- |
@@ -520,8 +520,13 @@ CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低�
 | `TestContextIsAndInjectList` | `Is()`（含 nil 指针情形）与 inject 的数组形式 |
 | `TestUpdateWhileDependencyReloads` | 提供者与依赖者同时更新，收敛到最终组合、不出现中间态 |
 | `TestNestedPluginSnapshot` | Apply 里实例化的子插件自成 Runtime 与 `ctx.plugin()` 效果，并随父级联注销 |
-| `TestDispatchModesOnContext` | `Serial` 首个非 nil 即终止、`Bail` 抛出 panic、`Parallel` 聚合错误、`Emit` 两者都忽略 |
-| `TestEffectDisposeVariants` | 空 Dispose、手动注销幂等、`execute` 出错时回收已产生的清理 |
+| `TestDispatchSkipsRemovedAndDefersAdded` | 四种分发模式都跳过分发途中注销的监听器，并推迟分发途中新增的监听器 |
+| `TestWaterfallSkipsRemovedAndDefersAdded` | waterfall 跳过已注销钩子但继续走链；新增钩子下一次分发才生效 |
+| `TestOnceFiresOnceAcrossRecursiveDispatch` | 递归分发下 `Once` 只触发一次 |
+| `TestInternalUpdateSkipsRemovedLocalHook` | 被前一枚钩子注销的局部 `internal/update` 钩子不再执行，后续钩子照常执行 |
+| `TestFiberDisposeSettlesPendingAndFailed` | pending / failed 实例被 dispose 时各只发出一次到 `disposed` 的迁移 |
+| `TestUpdateValidationFailureKeepsRunningComponent` | 校验失败的更新不改变运行中的实例与配置 |
+| `TestUpdateDroppedFailureKeepsFiberFailed` | 忽略 `Update` 返回的错误后实例仍稳定停在 `failed` |
 
 | `TestUpdateEventHookScope` | 非 global 的 `internal/update` 监听器只拦本 fiber；global 的对所有 fiber 生效 |
 | `TestUpdateHookNoSaveAndVeto` | `noSave` 抵达钩子；返回 `false` 即否决配置替换与重启 |
@@ -532,7 +537,7 @@ CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低�
 | `TestEffectIterPanicReclaimsYielded` | `iter` 中途 panic 时已 yield 的部分按 LIFO 回收，且 panic 继续上抛 |
 | `TestFailedFiberDoesNotReenterOnDependencyRefresh` | 失败的 fiber 在依赖反复上下线中保持冻结，只有 `Update` 能恢复 |
 
-**声明式配置层（`loader_test.go` 17 项 + `loader_events_test.go` 5 项）**
+**声明式配置层（`loader_test.go` 17 项 + `loader_events_test.go` 7 项）**
 
 | 测试 | 覆盖点 |
 | --- | --- |
