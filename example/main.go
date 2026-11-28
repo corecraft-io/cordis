@@ -26,7 +26,7 @@ func main() {
 	// 对外能力以服务（Provide）形式发布。
 	// ---------------------------------------------------------------------------
 
-	database := &cordis.Plugin{
+	database := &cordis.Component{
 		Name: "database",
 		Apply: func(ctx *cordis.Context, config any) error {
 			dsn := config.(string)
@@ -42,7 +42,7 @@ func main() {
 		},
 	}
 
-	cache := &cordis.Plugin{
+	cache := &cordis.Component{
 		Name:   "cache",
 		Inject: map[string]any{"database": nil}, // 协效应：依赖声明
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -58,7 +58,7 @@ func main() {
 		},
 	}
 
-	web := &cordis.Plugin{
+	web := &cordis.Component{
 		Name:   "web",
 		Inject: map[string]any{"database": nil, "cache": nil},
 		Apply: func(ctx *cordis.Context, config any) error {
@@ -76,7 +76,7 @@ func main() {
 	// 热重载时旧 goroutine 停表之后新的才启动（LIFO 逆序回收），
 	// 卸载后其 goroutine 必然退出——逆操作要真的等到它退出。
 	// 定时器里的每次回调都经 App.Do 回到调度器，绝不直接碰运行时状态。
-	ticker := &cordis.Plugin{
+	ticker := &cordis.Component{
 		Name: "ticker",
 		Apply: func(ctx *cordis.Context, config any) error {
 			every := config.(time.Duration)
@@ -110,14 +110,14 @@ func main() {
 		},
 	}
 
-	plugins := map[string]*cordis.Plugin{
+	plugins := map[string]*cordis.Component{
 		"database": database,
 		"cache":    cache,
 		"web":      web,
 		"ticker":   ticker,
 	}
 
-	loader := cordis.NewLoader(app, func(name string) (*cordis.Plugin, error) {
+	loader := cordis.NewLoader(app, func(name string) (*cordis.Component, error) {
 		if p, ok := plugins[name]; ok {
 			return p, nil
 		}
@@ -318,6 +318,59 @@ func main() {
 		}
 	})
 	app.Wait()
+
+	// ---------------------------------------------------------------------------
+	// 上游跟进 API：std 命名空间、原地 Replace、局部 Patch。
+	// ---------------------------------------------------------------------------
+
+	fmt.Println("\n== 上游跟进：Std / Replace / Patch ==")
+	var swap *cordis.Fiber
+	oldComp := &cordis.Component{
+		Name: "swap",
+		Apply: func(ctx *cordis.Context, _ any) error {
+			_, err := ctx.Effect("v1", func() (cordis.Dispose, error) {
+				return func() {}, nil
+			})
+			return err
+		},
+	}
+	nextComp := &cordis.Component{
+		Name: "swap-v2",
+		Apply: func(ctx *cordis.Context, _ any) error {
+			_, err := ctx.Effect("v2", func() (cordis.Dispose, error) {
+				return func() {}, nil
+			})
+			return err
+		},
+	}
+	app.DoSync(func(ctx *cordis.Context) {
+		if _, err := ctx.ProvideStd("demo", "std-value", nil); err != nil {
+			fmt.Println("   provide std:", err)
+		}
+		var err error
+		swap, err = ctx.Use(oldComp, nil)
+		if err != nil {
+			fmt.Println("   use:", err)
+		}
+	})
+	app.Wait()
+	app.DoSync(func(ctx *cordis.Context) {
+		if v, ok := ctx.Std().Get("demo"); ok {
+			fmt.Printf("   ctx.Std().Get(\"demo\") = %v\n", v)
+		}
+		if _, err := ctx.Registry().Replace(oldComp, nextComp); err != nil {
+			fmt.Println("   replace:", err)
+		}
+	})
+	app.Wait()
+	fmt.Printf("   Replace 保留 uid=%d，效果为 %v\n", swap.UID(), swap.Effects())
+
+	var patched any = "postgres://tenant-a?pool=12"
+	if err := loader.Patch("db-a", cordis.EntryPatch{Config: &patched}); err != nil {
+		fmt.Println("   patch:", err)
+	} else if e, err := loader.Tree().Resolve("db-a"); err == nil {
+		fmt.Printf("   Patch 后入口配置：%v\n", e.Options().Config)
+	}
 
 	// ---------------------------------------------------------------------------
 	// 事件分发边界：分发走钩子快照，但执行前复查注销标志。前一个监听器

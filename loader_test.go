@@ -13,14 +13,14 @@ type loaderHarness struct {
 	t       *testing.T
 	app     *cordis.App
 	loader  *cordis.Loader
-	plugins map[string]*cordis.Plugin
+	plugins map[string]*cordis.Component
 	changes []cordis.EntryChange
 }
 
 func newLoaderHarness(t *testing.T) *loaderHarness {
 	t.Helper()
-	h := &loaderHarness{t: t, app: cordis.New(), plugins: map[string]*cordis.Plugin{}}
-	h.loader = cordis.NewLoader(h.app, func(name string) (*cordis.Plugin, error) {
+	h := &loaderHarness{t: t, app: cordis.New(), plugins: map[string]*cordis.Component{}}
+	h.loader = cordis.NewLoader(h.app, func(name string) (*cordis.Component, error) {
 		if p, ok := h.plugins[name]; ok {
 			return p, nil
 		}
@@ -39,7 +39,7 @@ func TestLoaderBasicLoad(t *testing.T) {
 	defer h.close()
 
 	var applied int
-	h.plugins["demo"] = &cordis.Plugin{
+	h.plugins["demo"] = &cordis.Component{
 		Name: "demo",
 		Apply: func(ctx *cordis.Context, config any) error {
 			applied++
@@ -79,7 +79,7 @@ func TestLoaderReconcile(t *testing.T) {
 	defer h.close()
 
 	var log []string
-	h.plugins["a"] = &cordis.Plugin{
+	h.plugins["a"] = &cordis.Component{
 		Name: "a",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			log = append(log, "a+")
@@ -89,7 +89,7 @@ func TestLoaderReconcile(t *testing.T) {
 			return err
 		},
 	}
-	h.plugins["b"] = &cordis.Plugin{
+	h.plugins["b"] = &cordis.Component{
 		Name: "b",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			log = append(log, "b+")
@@ -128,7 +128,7 @@ func TestLoaderConfigReload(t *testing.T) {
 	defer h.close()
 
 	var seen []any
-	h.plugins["cfg"] = &cordis.Plugin{
+	h.plugins["cfg"] = &cordis.Component{
 		Name: "cfg",
 		Apply: func(ctx *cordis.Context, config any) error {
 			seen = append(seen, config)
@@ -158,7 +158,7 @@ func TestLoaderGroup(t *testing.T) {
 	defer h.close()
 
 	var log []string
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name: "leaf",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			log = append(log, "leaf+")
@@ -215,7 +215,7 @@ func TestLoaderGroupIsolateRebuild(t *testing.T) {
 	defer h.close()
 
 	var applied int
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name: "leaf",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			applied++
@@ -268,7 +268,7 @@ func TestLoaderGroupConfigTypeError(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(ctx *cordis.Context, _ any) error { return nil },
 	}
@@ -306,7 +306,7 @@ func TestLoaderEntryIsolate(t *testing.T) {
 
 	// 域语义：true = 私有域（入口独享，可并存同名服务），
 	// 字符串 = 共享域（相同标签的提供者与依赖者互通）。
-	h.plugins["provider"] = &cordis.Plugin{
+	h.plugins["provider"] = &cordis.Component{
 		Name: "provider",
 		Apply: func(ctx *cordis.Context, config any) error {
 			_, err := ctx.Provide("svc", config, nil)
@@ -314,8 +314,8 @@ func TestLoaderEntryIsolate(t *testing.T) {
 		},
 	}
 	var seen []any
-	newConsumer := func(name string) *cordis.Plugin {
-		return &cordis.Plugin{
+	newConsumer := func(name string) *cordis.Component {
+		return &cordis.Component{
 			Name:   name,
 			Inject: map[string]any{"svc": nil},
 			Apply: func(ctx *cordis.Context, _ any) error {
@@ -368,14 +368,14 @@ func TestLoaderIsolateMigration(t *testing.T) {
 	defer h.close()
 
 	var seen []any
-	h.plugins["provider"] = &cordis.Plugin{
+	h.plugins["provider"] = &cordis.Component{
 		Name: "provider",
 		Apply: func(ctx *cordis.Context, config any) error {
 			_, err := ctx.Provide("svc", config, nil)
 			return err
 		},
 	}
-	h.plugins["consumer"] = &cordis.Plugin{
+	h.plugins["consumer"] = &cordis.Component{
 		Name:   "consumer",
 		Inject: map[string]any{"svc": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -493,14 +493,14 @@ func TestLoaderIsolateTransfer(t *testing.T) {
 	defer h.close()
 
 	var applied []any
-	h.plugins["provider"] = &cordis.Plugin{
+	h.plugins["provider"] = &cordis.Component{
 		Name: "provider",
 		Apply: func(ctx *cordis.Context, config any) error {
 			_, err := ctx.Provide("svc", config, nil)
 			return err
 		},
 	}
-	h.plugins["consumer"] = &cordis.Plugin{
+	h.plugins["consumer"] = &cordis.Component{
 		Name:   "consumer",
 		Inject: map[string]any{"svc": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -543,7 +543,7 @@ func TestLoaderEntryInject(t *testing.T) {
 	defer h.close()
 
 	var log []string
-	h.plugins["db"] = &cordis.Plugin{
+	h.plugins["db"] = &cordis.Component{
 		Name: "db",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.Provide("db", "conn", nil)
@@ -552,7 +552,7 @@ func TestLoaderEntryInject(t *testing.T) {
 	}
 	// 插件未声明依赖；入口级 inject 补充声明。
 	// Apply 记录 db 可见性（协效应严格性：未声明的服务不可访问）。
-	h.plugins["app"] = &cordis.Plugin{
+	h.plugins["app"] = &cordis.Component{
 		Name: "app",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, ok := ctx.Get("db")
@@ -593,7 +593,7 @@ func TestLoaderTreeOperations(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["p"] = &cordis.Plugin{
+	h.plugins["p"] = &cordis.Component{
 		Name:  "p",
 		Apply: func(ctx *cordis.Context, _ any) error { return nil },
 	}
@@ -639,7 +639,7 @@ func TestLoaderGroupMoveRebuild(t *testing.T) {
 	defer h.close()
 
 	var applied int
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name: "leaf",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			applied++
@@ -682,7 +682,7 @@ func TestLoaderDuplicateShortID(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -728,7 +728,7 @@ func TestLoaderConfigErrorRecovery(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["strict"] = &cordis.Plugin{
+	h.plugins["strict"] = &cordis.Component{
 		Name: "strict",
 		Validate: func(config any) (any, error) {
 			if s, ok := config.(string); ok {
@@ -759,7 +759,7 @@ func TestLoaderCommitHook(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["p"] = &cordis.Plugin{
+	h.plugins["p"] = &cordis.Component{
 		Name:  "p",
 		Apply: func(ctx *cordis.Context, _ any) error { return nil },
 	}
@@ -782,7 +782,7 @@ func TestLoaderSelfDispose(t *testing.T) {
 	defer h.close()
 
 	var self *cordis.Fiber
-	h.plugins["suicidal"] = &cordis.Plugin{
+	h.plugins["suicidal"] = &cordis.Component{
 		Name: "suicidal",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			self = ctx.Fiber()
@@ -819,7 +819,7 @@ func TestLoaderLargeLoad(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(ctx *cordis.Context, _ any) error { return nil },
 	}
@@ -867,14 +867,137 @@ func TestLoaderLargeLoad(t *testing.T) {
 	}
 }
 
+// 上游 validateOptions：ID 不允许含树分隔符，隔离标签必须是
+// true 或字符串；入口选项的其余类型由 Go 类型系统保证。
+func TestLoaderOptionsValidation(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	h.plugins["leaf"] = &cordis.Component{Name: "leaf", Apply: func(*cordis.Context, any) error { return nil }}
+
+	if _, err := h.loader.Create(cordis.EntryOptions{ID: "a:b", Name: "leaf"}, "", -1); err == nil {
+		t.Fatal("expected rejection of an id containing the separator")
+	}
+	h.loader.Load([]cordis.EntryOptions{
+		{ID: "good", Name: "leaf"},
+		{ID: "bad-isolate", Name: "leaf", Isolate: map[string]any{"svc": 42}},
+	})
+	if _, err := h.loader.Tree().Resolve("good"); err != nil {
+		t.Fatalf("valid entry rejected: %v", err)
+	}
+	if _, err := h.loader.Tree().Resolve("bad-isolate"); err == nil {
+		t.Fatal("invalid isolate label must be skipped")
+	}
+}
+
+// 上游 #267：空字符串是一枚合法共享域标签（@），与"未声明隔离"
+// 不是一回事。
+func TestLoaderEmptyIsolateLabel(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	h.plugins["svc"] = &cordis.Component{
+		Name: "svc",
+		Apply: func(ctx *cordis.Context, cfg any) error {
+			_, err := ctx.Provide("svc", cfg, nil)
+			return err
+		},
+	}
+	var seen []string
+	h.plugins["consumer"] = &cordis.Component{
+		Name:   "consumer",
+		Inject: map[string]any{"svc": nil},
+		Apply: func(ctx *cordis.Context, _ any) error {
+			v, _ := ctx.Get("svc")
+			seen = append(seen, fmt.Sprint(v))
+			return nil
+		},
+	}
+
+	h.loader.Load([]cordis.EntryOptions{
+		{ID: "empty-provider", Name: "svc", Isolate: map[string]any{"svc": ""}, Config: "shared-empty"},
+		{ID: "default-provider", Name: "svc", Config: "default-domain"},
+		{ID: "empty-consumer", Name: "consumer", Isolate: map[string]any{"svc": ""}},
+		{ID: "default-consumer", Name: "consumer"},
+	})
+	// 空标签消费者应与空标签提供者互通，并与默认域隔离；默认域消费者反之。
+	if len(seen) != 2 || seen[0] != "shared-empty" || seen[1] != "default-domain" {
+		t.Fatalf("resolved values: %v", seen)
+	}
+}
+
+// 上游 #271/#370：跨组移动必须同步写回配置源，否则下一次 Load
+// 会按旧配置把入口放回原组。
+func TestLoaderTransferSurvivesReload(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	h.plugins["leaf"] = &cordis.Component{Name: "leaf", Apply: func(*cordis.Context, any) error { return nil }}
+	root := []cordis.EntryOptions{
+		{ID: "g1", Name: "group", Group: true, Config: []cordis.EntryOptions{{ID: "c", Name: "leaf", Config: "v1"}}},
+		{ID: "g2", Name: "group", Group: true},
+	}
+	h.loader.Load(root)
+
+	if err := h.loader.Update("g1:c", cordis.EntryOptions{ID: "c", Name: "leaf", Config: "v1"}, "g2", -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.loader.Tree().Resolve("g1:c"); err == nil {
+		t.Fatal("entry still under source group after move")
+	}
+	if _, err := h.loader.Tree().Resolve("g2:c"); err != nil {
+		t.Fatalf("entry missing under target group: %v", err)
+	}
+
+	// 原始根配置（切片元素）应已被写回：再次 Load 不回滚。
+	h.loader.Load(root)
+	if _, err := h.loader.Tree().Resolve("g2:c"); err != nil {
+		t.Fatalf("move was reverted by reload: %v", err)
+	}
+}
+
+// 上游 Entry.update 的部分 options 语义：未给出的字段保留原值。
+func TestLoaderPatchKeepsOtherFields(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	var got string
+	h.plugins["leaf"] = &cordis.Component{
+		Name: "leaf",
+		Apply: func(_ *cordis.Context, cfg any) error {
+			got = fmt.Sprint(cfg)
+			return nil
+		},
+	}
+	h.loader.Load([]cordis.EntryOptions{{ID: "a", Name: "leaf", Config: "v1", Disabled: false}})
+	if got != "v1" {
+		t.Fatalf("initial config: %q", got)
+	}
+
+	var config any = "v2"
+	if err := h.loader.Patch("a", cordis.EntryPatch{Config: &config}); err != nil {
+		t.Fatal(err)
+	}
+	if got != "v2" {
+		t.Fatalf("patched config: %q", got)
+	}
+	e, err := h.loader.Tree().Resolve("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Options().Name != "leaf" {
+		t.Fatalf("name lost by patch: %q", e.Options().Name)
+	}
+}
+
 // BenchmarkLoaderLoad 度量声明式协调的吞吐：每个入口一次
 // 实例化 + 索引登记（H-1 修复后不再受固定队列容量限制）。
 func BenchmarkLoaderLoad(b *testing.B) {
 	b.Run("load-100", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			h := &loaderHarness{app: cordis.New(), plugins: map[string]*cordis.Plugin{}}
-			h.loader = cordis.NewLoader(h.app, func(string) (*cordis.Plugin, error) {
-				return &cordis.Plugin{Name: "leaf", Apply: func(*cordis.Context, any) error { return nil }}, nil
+			h := &loaderHarness{app: cordis.New(), plugins: map[string]*cordis.Component{}}
+			h.loader = cordis.NewLoader(h.app, func(string) (*cordis.Component, error) {
+				return &cordis.Component{Name: "leaf", Apply: func(*cordis.Context, any) error { return nil }}, nil
 			})
 			opts := make([]cordis.EntryOptions, 0, 100)
 			for j := 0; j < 100; j++ {

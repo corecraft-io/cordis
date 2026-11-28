@@ -5,7 +5,7 @@
 **English** · [中文](README.zh-CN.md)
 
 > A pure Go implementation of the **spatiotemporal composability** component model from *[A Programming Paradigm for Spatiotemporal Composability](https://arxiv.org/abs/2608.25512)*.
-> Zero third-party dependencies · single-goroutine lock-free runtime · 98 tests green (incl. `-race`) · Apache-2.0
+> Zero third-party dependencies · single-goroutine lock-free runtime · 108 tests green (incl. `-race`) · Apache-2.0
 
 ---
 
@@ -16,7 +16,7 @@
 | Dimension | Claim | Mechanism |
 | --- | --- | --- |
 | **Temporal** | Every side effect carries an **explicit inverse** tracked by the runtime, so removing a component fully restores the environment | `ctx.Effect` / `ctx.Provide` / `ctx.On` all return a `Dispose`, reclaimed in **LIFO order** on unload |
-| **Spatial** | Components declare service dependencies as **coeffects**; the runtime drives load/unload as satisfaction changes | `Plugin.Inject` feeds an `epoch`-derived target view that the state machine chases |
+| **Spatial** | Components declare service dependencies as **coeffects**; the runtime drives load/unload as satisfaction changes | `Component.Inject` feeds an `epoch`-derived target view that the state machine chases |
 
 In one sentence: **you declare only what you need and how to create it; the runtime creates it at the right moment and tears it down completely when its dependencies disappear.**
 
@@ -26,7 +26,7 @@ In one sentence: **you declare only what you need and how to create it; the runt
 
 | Concept | Paper / official TS | This implementation | Notes |
 | --- | --- | --- | --- |
-| component definition | plugin | `Plugin` | `Name` + `Inject` (coeffect) + `Validate` (config validation) + `Apply` (component logic) |
+| component definition | component | `Component` | `Name` + `Inject` (coeffect) + `Validate` (config validation) + `Apply` (component logic) |
 | component instance | fiber / scope | `Fiber` | Holds the effect table, dependency snapshot, exposed services and lifecycle state machine |
 | target view | `epoch` | `epoch` (unexported) | Derived from the current set of dependency implementations; any replacement yields a new epoch |
 | coeffect store | `ReflectService` | `Reflect` | Global map from `isolateKey{name, realm}` to service implementation |
@@ -48,8 +48,8 @@ Places where this implementation knowingly does **not** mirror the official one,
 | event names | string or symbol | string only | Go maps have no prototype chain, so the `__proto__` / `toString` hazards the upstream suite guards against cannot occur at all |
 | service access | `Context` is a Proxy; `Service` base class, `accessor` / `mixin`, callable services, `shadow` / traceable receivers | plain structs and methods; `Get` / `Provide` / `Intercept` cover the same ground | the Proxy layer exists to make `ctx.foo` a property read in JS; Go resolves services explicitly. The upstream `associate` / `shadow` / `invoke` suites are therefore N/A rather than missing |
 | effects | may be async (`Promise`, async generators); dispose is awaitable | synchronous `Dispose`; async cleanup is the two-phase `disposeStep{run, wait}`, and `Wait()` reports convergence | same reason — one scheduler goroutine, no promise machinery |
-| config validation | Standard Schema (`~standard.validate`) | `Plugin.Validate func(any) (any, error)` | no Standard Schema in Go; the error contract (structural vs config failure) is preserved |
-| `@Inject` decorator | class method decorator | N/A | Go has no decorators; `Plugin.Inject` and `ctx.Inject` express the same thing |
+| config validation | Standard Schema (`~standard.validate`) | `Component.Validate func(any) (any, error)` | no Standard Schema in Go; the error contract (structural vs config failure) is preserved |
+| `@Inject` decorator | class method decorator | N/A | Go has no decorators; `Component.Inject` and `ctx.Inject` express the same thing |
 | `getEffects()` | an `EffectMeta` tree with `children` | a flat list of labels in registration order | upstream generator effects create a child effect object per yield; Go's incremental effects are plain dispose steps with nowhere to hang a parent |
 | config expressions | rich `${…}` forms (cross-entry refs, concatenation) | only `${env:NAME}` | the rest is embedder territory; this layer does not invent a private syntax |
 | log message target | `WeakRef<Fiber>` on every `LogMessage` | `FiberName` + `UID` | Go has no weak references; keeping a strong `*Fiber` in a 1000-entry buffer would retain torn-down instances |
@@ -63,7 +63,7 @@ Upstream packages and suites that have no counterpart here, because the mechanis
 | `associate` suite (property injection, `ctx.foo.bar`) | `Context` is not a Proxy; there is no property-access interception | `ctx.Get` / `ctx.Provide` with explicit names |
 | `shadow` / traceable caller | no `this`-bound receivers around service values | the caller resolves its own realm; `Get` visibility is realm-scoped |
 | `invoke` (callable services) | no callable objects | a service value plus a method, resolved by name |
-| `@Inject` decorator | Go has no decorators | `Plugin.Inject` and `ctx.Inject` |
+| `@Inject` decorator | Go has no decorators | `Component.Inject` and `ctx.Inject` |
 | `accessor` / `mixin` | Proxy `get`/`set` traps | intercept config (`Intercept` / `InterceptOf`) |
 | `packages/loader/src/resolve.ts` (ESM resolution) | no module system in Go | `NewLoader`'s resolver function, plus `Loader.Builtins` for `cordis:<name>` |
 | `packages/hmr` (module hot replacement) | no module registry to re-read | reloading is a `Fiber.Update`; replacing a definition is `Registry.Delete` + re-register |
@@ -108,20 +108,20 @@ Three layers, matching the diagram:
 
 | File | Lines | Responsibility |
 | --- | --- | --- |
-| `cordis.go` | 105 | Package doc, `FiberState`, error values, `Plugin` |
+| `cordis.go` | 114 | Package doc, `FiberState`, error values, `Component` |
 | `app.go` | 225 | `App` host, scheduler, `Wait` / `Close` |
-| `context.go` | 339 | Unified context, `Isolate` / `Intercept` derivation, `Get` / `Provide` facade |
-| `fiber.go` | 676 | State machine, epoch chasing, effects and LIFO disposal, effect introspection, local update hooks, hot config update |
+| `context.go` | 384 | Unified context, `Isolate` / `Intercept` derivation, `Get` / `Provide` facade |
+| `fiber.go` | 718 | State machine, epoch chasing, effects and LIFO disposal, effect introspection, local update hooks, hot config update |
 | `reflect.go` | 294 | Coeffect store, realm key resolution, reverse dependency index and notifications |
-| `registry.go` | 283 | `Plugin → Runtime` mapping, `Plugin` / `PluginInject` / `Inject` instantiation entry points, iteration API |
+| `registry.go` | 388 | `Component → Runtime` mapping, `Use` / `UseInject` / `Inject` instantiation entry points, iteration API |
 | `logger.go` | 369 | Log levels, named loggers, exporters and the bounded message buffer |
 | `events.go` | 384 | Event bus (`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`) and listener routing |
 | `disposable.go` | 92 | Two-phase dispose steps and the order-preserving list |
-| `loader.go` | 975 | Declarative configuration layer: `EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
-| `example/main.go` | 404 | End-to-end example: hot reload, degradation, isolation, tree snapshots, logging, waterfall chain, timer effect, config interpolation, effect introspection, dispatch boundaries |
-| `cordis_test.go` | 2769 | Core runtime tests (52 + 1 benchmark) |
+| `loader.go` | 1131 | Declarative configuration layer: `EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
+| `example/main.go` | 457 | End-to-end example: hot reload, degradation, isolation, tree snapshots, logging, waterfall chain, timer effect, config interpolation, effect introspection, dispatch boundaries, std namespace, in-place Replace and partial Patch |
+| `cordis_test.go` | 3040 | Core runtime tests (58 + 1 benchmark) |
 | `alignment_suite_test.go` | 201 | Upstream suites ported: concurrent updates, nested plugins, commit read/write rules (3) |
-| `loader_test.go` | 887 | Loader tests (17 + 1 benchmark) |
+| `loader_test.go` | 1010 | Loader tests (21 + 1 benchmark) |
 | `loader_events_test.go` | 428 | Loader event surface, tree snapshots, builtins, logs, nested realms (7) |
 | `loader_config_test.go` | 127 | Config interpolation and the write-back `Simplify` hook (2) |
 | `logger_test.go` | 252 | Logger naming, level filtering, exporters and buffer (5) |
@@ -138,7 +138,7 @@ Three layers, matching the diagram:
 git clone https://github.com/corecraft-io/cordis.git
 cd cordis
 
-go test ./...          # 98 tests
+go test ./...          # 108 tests
 go test -race ./...    # race detector
 go vet ./...
 go run ./example       # end-to-end demo
@@ -183,7 +183,7 @@ name (e.g. `cordis`) cannot be resolved by the module proxy at all
 app := cordis.New()
 defer app.Close()
 
-db := &cordis.Plugin{
+db := &cordis.Component{
     Name: "database",
     Apply: func(ctx *cordis.Context, config any) error {
         dsn := config.(string)
@@ -198,7 +198,7 @@ db := &cordis.Plugin{
 }
 
 app.Do(func(ctx *cordis.Context) {
-    ctx.Plugin(db, "postgres://prod")
+    ctx.Use(db, "postgres://prod")
 })
 ```
 
@@ -216,7 +216,7 @@ Every side effect must supply an inverse, and every `Dispose` must be **idempote
 ### 5.3 Services and Reactive Dependencies
 
 ```go
-cache := &cordis.Plugin{
+cache := &cordis.Component{
     Name:   "cache",
     Inject: map[string]any{"database": nil}, // coeffect: required dependency
     Apply: func(ctx *cordis.Context, _ any) error {
@@ -300,7 +300,7 @@ Local hooks deliberately **survive unload/reload** (they are not effects), which
 ### 5.7 Declarative Configuration
 
 ```go
-loader := cordis.NewLoader(app, func(name string) (*cordis.Plugin, error) {
+loader := cordis.NewLoader(app, func(name string) (*cordis.Component, error) {
     return plugins[name], nil
 })
 
@@ -327,7 +327,7 @@ loader.Load([]cordis.EntryOptions{
 | `Loader.SetLogs(true)` | Log `apply` / `reload` / `unload` through the `loader` logger |
 | `Loader.NotifyConfigUpdate()` | Emit `loader/config-update` once the configuration has been persisted |
 | config interpolation | `${env:NAME}` is expanded in an entry's config before it reaches the plugin (group configs — the child list — are left alone). Other upstream expression forms stay with the embedder |
-| `Plugin.Simplify` | Normalises a runtime config back to a persistable form before the loader writes it into the entry (upstream `Config.simplify`) |
+| `Component.Simplify` | Normalises a runtime config back to a persistable form before the loader writes it into the entry (upstream `Config.simplify`) |
 | `Entry.Evaluate(expr)` | Evaluate one config expression (upstream `entry.evaluate`) |
 
 Dispatch rules for configuration changes (`Entry.update`):
@@ -427,7 +427,7 @@ stateDiagram-v2
 | `Get` / `Set` | Service resolution and update, both interceptable through `internal/get` / `internal/set` |
 | `Waterfall(name, terminal, args…)` | Onion dispatch with a `next` continuation chain |
 | `Isolate(name, realm)` / `Intercept(name, cfg)` / `InterceptOf(name)` | Spatial declarations |
-| `Plugin(p, config)` / `Inject(deps, apply)` | Instantiate a component / declare dynamic dependencies |
+| `Use(comp, config)` / `Inject(deps, apply)` | Instantiate a component / declare dynamic dependencies |
 | `App()` / `Fiber()` / `Root()` / `Entry()` | Context navigation |
 
 ### `Registry` Error Contract
@@ -452,7 +452,7 @@ stateDiagram-v2
 
 ### Error Values
 
-`ErrInactiveEffect` · `ErrServiceDuplicate` · `ErrServiceNotFound` · `ErrServiceNotSet` · `ErrInvalidPlugin` · `ErrEntryNotFound` · `ErrDuplicateNext`
+`ErrInactiveEffect` · `ErrServiceDuplicate` · `ErrServiceNotFound` · `ErrServiceNotSet` · `ErrInvalidComponent` · `ErrEntryNotFound` · `ErrDuplicateNext`
 
 ---
 
@@ -478,11 +478,13 @@ stateDiagram-v2
 
 ## 10. Test Coverage
 
-`go test ./...` → **98 tests pass**; `go test -race ./...` reports no races; plus 5 benchmarks (`-bench .`).
+Upstream follow-up (baseline `f8ea3cd` → `7e04ed8`, 2026-11-28): `registry.replace()` → `Registry.Replace`, `Entry.update` partial options → `EntryTree.Patch` / `Loader.Patch`, `ctx.std` → `ctx.Std()` / `std:<name>`, per-reload config resolution via `internal/config`, empty isolate labels, entry validation, and cross-group config write-back are now aligned. `Plugin` / `ctx.Plugin` / `PluginInject` remain as deprecated aliases; use `Component` / `ctx.Use` / `UseInject`.
+
+`go test ./...` → **108 tests pass**; `go test -race ./...` reports no races; plus 5 benchmarks (`-bench .`).
 
 CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared in `go.mod`) and **stable**: `gofmt -l` must be clean, then `go vet`, `go build`, `go test -race`, the benchmarks, and an example smoke run.
 
-**Core runtime (`cordis_test.go`, 52 tests)**
+**Core runtime (`cordis_test.go`, 58 tests)**
 
 | Test | Coverage |
 | --- | --- |
@@ -518,7 +520,7 @@ CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared
 | `TestFiberRestart` | `Restart()` reloads without touching config, and cannot revive a failed fiber |
 | `TestContextIsAndInjectList` | `Is()` (incl. the nil-pointer case) and the array form of `inject` |
 | `TestUpdateWhileDependencyReloads` | provider and consumer updated together converge on the final combination, with no stale intermediate |
-| `TestNestedPluginSnapshot` | a plugin instantiated inside `Apply` shows up as its own `Runtime` and `ctx.plugin()` effect, and cascades away |
+| `TestNestedPluginSnapshot` | a plugin instantiated inside `Apply` shows up as its own `Runtime` and `ctx.Use()` effect, and cascades away |
 | `TestDispatchModesOnContext` | `Serial` stops at the first non-nil result, `Bail` propagates panics, `Parallel` aggregates errors, `Emit` ignores both |
 | `TestEffectDisposeVariants` | a nil dispose, manual dispose idempotency, and an error from `execute` reclaiming what it already produced |
 | `TestDispatchSkipsRemovedAndDefersAdded` | all four dispatch modes skip a listener unregistered mid-dispatch and defer listeners added mid-dispatch |
@@ -536,8 +538,14 @@ CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared
 | `TestUpdateReportsReloadFailureAsynchronously` | pins the deliberate divergence: reload failures are **not** synchronous, validation errors are |
 | `TestEffectIterPanicReclaimsYielded` | a panic inside `iter` reclaims everything already yielded, in LIFO order, and still propagates |
 | `TestFailedFiberDoesNotReenterOnDependencyRefresh` | a failed fiber stays frozen through dependency churn; only `Update` recovers it |
+| `TestInjectMetadataYieldsToIntercept` | inject metadata is the lowest intercept layer; an explicit `Intercept` wins |
+| `TestConfigResolvedOnEveryReload` | `Validate` runs again on every reload, including dependency-driven ones |
+| `TestInternalConfigInterception` | `internal/config` can rewrite the resolved config before `Apply` |
+| `TestRegistryReplaceKeepsFiberIdentity` | `Registry.Replace` keeps uid and effect positions and swaps the component in place |
+| `TestInternalUpdatePrependOrder` | prepended local update hooks run first, newest first (`d, b, a, c`) |
+| `TestStdNamespaceAndDeprecatedAliases` | `ctx.Std()` / `std:<name>` lookup and the deprecated `Plugin` / `ctx.Plugin` aliases |
 
-**Loader (`loader_test.go` 17 + `loader_events_test.go` 7)**
+**Loader (`loader_test.go` 21 + `loader_events_test.go` 7)**
 
 | Test | Coverage |
 | --- | --- |
@@ -560,6 +568,11 @@ CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared
 | `TestLoaderChangeProviderOrInjector` | moving the provider's or the injector's realm rebuilds the dependent and re-resolves it |
 | `TestLoaderConfigInterpolation` | `${env:NAME}` expands in entry configs (group configs excluded); `Entry.Evaluate` |
 | `TestPluginSimplify` | the write-back hook normalises a runtime config before it lands in the entry |
+| `TestLoaderOptionsValidation` | ids containing `:` and non-string/bool isolate labels are rejected |
+| `TestLoaderEmptyIsolateLabel` | `""` is a real shared realm label, distinct from the default domain |
+| `TestLoaderTransferSurvivesReload` | a cross-group move is written back to the config source and survives `Load` |
+| `TestLoaderPatchKeepsOtherFields` | `EntryPatch` changes only the supplied fields |
+
 | `TestCommitReportsOnlyWrites` | reads never commit; a move reports `From` and `Group` |
 | `TestServiceInjectLeavesNoStaleState` (white-box) | repeated up/down cycles leave no stale impl in `deps` and no growth in the reverse index |
 

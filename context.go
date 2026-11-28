@@ -57,6 +57,30 @@ func (c *Context) Registry() *Registry { return c.app.root.registry }
 func (c *Context) Events() *Events     { return c.app.root.events }
 func (c *Context) Reflect() *Reflect   { return c.app.root.reflect }
 
+// Std 返回官方 ctx.std 命名空间的 Go 对应（上游 #383）。
+// Go 没有 Proxy，不能写成 ctx.std.fs；标准服务以显式的
+// "std:<name>" 服务名解析，见 Std.Get。
+func (c *Context) Std() StdNamespace { return StdNamespace{ctx: c} }
+
+// StdNamespace 是 std 标准服务命名空间。
+type StdNamespace struct {
+	ctx *Context
+}
+
+// Get 解析 std 命名空间下的服务。
+func (s StdNamespace) Get(name string) (any, bool) { return s.ctx.Get("std:" + name) }
+
+// Has 判断 std 命名空间下是否存在该服务。
+func (s StdNamespace) Has(name string) bool { _, ok := s.Get(name); return ok }
+
+// Logger 返回与本上下文绑定的日志器（内置标准服务）。
+func (s StdNamespace) Logger() *Logger { return s.ctx.app.logger.forContext(s.ctx, "") }
+
+// ProvideStd 在 std 命名空间注册一个服务。
+func (c *Context) ProvideStd(name string, value any, check func() bool) (Dispose, error) {
+	return c.Provide("std:"+name, value, check)
+}
+
 // Entry 返回本链所属的声明式入口（无 loader 层时为 nil）。
 func (c *Context) Entry() *Entry { return c.entry }
 
@@ -123,14 +147,24 @@ func (c *Context) isolateKey(name string) isolateKey {
 // InterceptOf 返回 name 的拦截配置：沿链**自远及近逐层合并**
 // （对应官方实现的 Service[resolveConfig]：逐层 Object.assign）。
 //
+// fiber 的 inject 元数据作为最远的一层参与合并，显式 Intercept 覆盖它。
+//
 // 合并规则：相邻两层同为 map[string]any 时按键浅合并（近层覆盖同名键），
 // 其余情况近层整体替换——非 map 的配置没有"键"可谈，按整体替换是
 // 唯一可定义的语义。合并结果总是新建的 map，调用方拿到的配置
 // 与任何一层的原值都不共享（改它不会污染上层声明）。
 func (c *Context) InterceptOf(name string) (any, bool) {
-	layers := make([]any, 0, 2)
+	// 先按近→远收集上下文链上的层；inject 元数据追加到末尾，
+	// 作为最远的一层（最低优先级），显式 Intercept 压在它上面。
+	// 对应上游 #206 的 resolveConfig 顺序。
+	layers := make([]any, 0, 3)
 	for ctx := c; ctx != nil; ctx = ctx.parent {
 		if cfg, ok := ctx.intercepts[name]; ok {
+			layers = append(layers, cfg)
+		}
+	}
+	if c.fiber != nil && c.fiber.meta != nil {
+		if cfg, ok := c.fiber.meta[name]; ok {
 			layers = append(layers, cfg)
 		}
 	}
@@ -302,9 +336,20 @@ func (c *Context) Waterfall(name string, terminal func() any, args ...any) any {
 	return c.app.root.events.Waterfall(c, name, terminal, args...)
 }
 
-// Plugin 在当前上下文实例化插件（见 Registry.Plugin）。
+// Use 在当前上下文实例化组件（对应官方 ctx.use()）。
+func (c *Context) Use(comp *Component, config any) (*Fiber, error) {
+	return c.app.root.registry.Use(c, comp, config)
+}
+
+// UseInject 同 Use，但以 inject 覆盖组件声明的依赖表。
+func (c *Context) UseInject(comp *Component, config any, inject map[string]any) (*Fiber, error) {
+	return c.app.root.registry.UseInject(c, comp, config, inject)
+}
+
+// Plugin 是 Use 的旧名。
+// Deprecated: use Use.
 func (c *Context) Plugin(p *Plugin, config any) (*Fiber, error) {
-	return c.app.root.registry.Plugin(c, p, config)
+	return c.Use(p, config)
 }
 
 // Inject 声明动态依赖：deps 满足时执行 apply，任一失满足时

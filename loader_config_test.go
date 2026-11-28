@@ -20,7 +20,7 @@ func TestLoaderConfigInterpolation(t *testing.T) {
 	t.Setenv("CORDIS_TEST_PORT", "6543")
 
 	var got []any
-	h.plugins["db"] = &cordis.Plugin{
+	h.plugins["db"] = &cordis.Component{
 		Name:  "db",
 		Apply: func(_ *cordis.Context, config any) error { got = append(got, config); return nil },
 	}
@@ -48,7 +48,7 @@ func TestLoaderConfigInterpolation(t *testing.T) {
 	}
 
 	// 分组配置（子入口列表）不参与插值。
-	h.plugins["group"] = &cordis.Plugin{
+	h.plugins["group"] = &cordis.Component{
 		Name:  "group",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -85,7 +85,7 @@ func TestPluginSimplify(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["db"] = &cordis.Plugin{
+	h.plugins["db"] = &cordis.Component{
 		Name: "db",
 		Validate: func(config any) (any, error) {
 			// 运行期把 "host:port" 展开成结构体，Simplify 折叠回去。

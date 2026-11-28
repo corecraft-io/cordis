@@ -79,20 +79,25 @@ var (
 	// 或 internal/set 链上的监听器否决了本次写入）。
 	ErrServiceNotSet   = errors.New("cordis: service not set")
 	ErrServiceNotFound = errors.New("cordis: service not found")
-	// ErrInvalidPlugin Plugin.Apply 为 nil。
-	ErrInvalidPlugin = errors.New("cordis: invalid plugin, apply must not be nil")
+	// ErrInvalidComponent Component.Apply 为 nil。
+	ErrInvalidComponent = errors.New("cordis: invalid component, apply must not be nil")
+	// ErrInvalidPlugin 是旧名，保留兼容；请用 ErrInvalidComponent。
+	// Deprecated: use ErrInvalidComponent.
+	ErrInvalidPlugin = ErrInvalidComponent
 	// ErrDuplicateNext waterfall 链上的 next 在同一次调用帧内被使用了
 	// 两次（含把 next 保存到外层帧后再调用）。这是监听器的编程错误，
 	// 对应官方实现的 "next() called multiple times"。
 	ErrDuplicateNext = errors.New("cordis: next() called multiple times")
 )
 
-// Plugin 描述一个可组合组件（论文中的 component definition）。
+// Component 描述一个可组合组件（论文中的 component definition）。
+// 对齐上游 #307 的 Component 命名；实例化入口是 Context.Use /
+// Registry.Use（官方 use()）。
 //
 // Inject 声明协效应：键为服务名，值为传给该服务提供者的拦截配置
-// （nil 表示必选依赖、无附加配置）。声明后本插件的激活与否交由
+// （nil 表示必选依赖、无附加配置）。声明后本组件的激活与否交由
 // 运行时根据依赖满足状态自动驱动。
-type Plugin struct {
+type Component struct {
 	Name   string
 	Inject map[string]any
 	// Validate 校验（并可规范化）配置，返回交给组件的配置。
@@ -103,3 +108,7 @@ type Plugin struct {
 	Simplify func(config any) any
 	Apply    func(ctx *Context, config any) error
 }
+
+// Plugin 是 Component 的旧名。
+// Deprecated: use Component.
+type Plugin = Component

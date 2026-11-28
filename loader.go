@@ -49,6 +49,21 @@ type EntryOptions struct {
 	Intercept map[string]any // 入口级拦截配置
 }
 
+// EntryPatch 是对入口声明的局部修改（对应官方 Entry.update 的
+// 部分 options 语义）。nil 成员表示"不改该字段"；指向 nil map
+// 的指针表示清空该声明。ID 不可修改。
+type EntryPatch struct {
+	Name      *string
+	Config    *any
+	Group     *bool
+	Disabled  *bool
+	Inject    *map[string]any
+	Isolate   *map[string]any
+	Intercept *map[string]any
+	Parent    *string // 目标分组的全路径 ID；nil 表示留在原组
+	Position  *int
+}
+
 // EntryChange 入口结构的一次变更，在变更生效后同步提交。
 // Options 与 Legacy 的组合区分增/删/改：仅 Options 为创建，
 // 仅 Legacy 为移除，两者皆有且 From 非 nil 表示跨组移动。
@@ -154,6 +169,10 @@ func (g *EntryGroup) reconcile(options []EntryOptions) {
 		if opt.ID == "" {
 			opt.ID = tree.ensureID()
 		}
+		if err := validateEntryOptions(opt); err != nil {
+			tree.loader.ctx.app.logger.Error("entry %s: %v", opt.ID, err)
+			continue
+		}
 		// 查重与 Create 对齐：store 以短 ID 为全局键，
 		// 同列表重复或跨组同名均拒绝（跳过并记日志），
 		// 避免静默覆盖索引使其与树结构脱钩。
@@ -251,9 +270,8 @@ func (e *Entry) realmKey(name string, label any) (string, bool) {
 		}
 		return "#" + e.options.ID, true
 	case string:
-		if v == "" {
-			return "", false
-		}
+		// 空标签也是一枚合法的共享域名（@），与"未声明隔离"不同。
+		// 对齐上游 #267：quote('') 得到一个独立的域。
 		return "@" + v, true
 	}
 	return "", false
@@ -343,8 +361,8 @@ func (e *Entry) Evaluate(expr string) string { return interpolateString(expr) }
 
 // resolveConfig 入口交给插件的配置：分组配置是子入口列表（不插值），
 // 其余先展开模板——与官方 Entry._resolveConfig 同样的分派。
-func (e *Entry) resolveConfig(p *Plugin) any {
-	if p == groupPlugin {
+func (e *Entry) resolveConfig(p *Component) any {
+	if p == groupComponent {
 		return e.options.Config
 	}
 	return interpolate(e.options.Config)
@@ -352,24 +370,24 @@ func (e *Entry) resolveConfig(p *Plugin) any {
 
 // load 在上文构建好的上下文里实例化插件（init 的第二段）。
 func (e *Entry) load() {
-	p := groupPlugin
+	p := groupComponent
 	if !e.options.Group {
 		var err error
-		p, err = e.loader.resolvePlugin(e.options.Name)
+		p, err = e.loader.resolveComponent(e.options.Name)
 		if err != nil {
 			e.loader.ctx.app.logger.Error("entry %s: %v", e.ID(), err)
 			return
 		}
 	}
 	e.loader.showLog(e, "apply")
-	f, err := e.ctx.Registry().PluginInject(e.ctx, p, e.resolveConfig(p), refineInject(p.Inject, e.options.Inject))
+	f, err := e.ctx.Registry().UseInject(e.ctx, p, e.resolveConfig(p), refineInject(p.Inject, e.options.Inject))
 	if err != nil {
 		if f == nil {
 			// 结构性失败：Fiber 从未注册，入口留空。
 			e.loader.ctx.app.logger.Error("entry %s: %v", e.ID(), err)
 			return
 		}
-		// 配置校验失败：Fiber 已登记为 FAILED（错误已在 PluginInject
+		// 配置校验失败：Fiber 已登记为 FAILED（错误已在 UseInject
 		// 记录），入口保留引用——后续配置修复经 Update 原地恢复，
 		// 无需重建实例。
 	}
@@ -517,12 +535,53 @@ func refineInject(declared, entryInject map[string]any) map[string]any {
 	return out
 }
 
-// groupPlugin 内置分组插件：自身不承载业务，其 Fiber 挂载子组，
+// validateEntryOptions 检查 Go 侧仍可能在运行期出现的非法声明。
+// 字段类型由 Go 类型系统保证，因此只需校验路径分隔符、必填名与
+// isolate 标签值（对应上游 validateOptions 的可达子集）。
+func validateEntryOptions(opt EntryOptions) error {
+	if strings.Contains(opt.ID, ":") {
+		return fmt.Errorf("id must not contain %q", ":")
+	}
+	if opt.Name == "" {
+		return errors.New("name is required")
+	}
+	for service, label := range opt.Isolate {
+		switch label.(type) {
+		case bool, string:
+		default:
+			return fmt.Errorf("isolate.%s must be true or a string", service)
+		}
+	}
+	return nil
+}
+
+// mutateGroupConfig 把树结构变更写回分组入口的配置源，避免下一次
+// Load 按旧配置把入口"恢复"回去（上游 EntryTree.update 的同款规则）。
+func mutateGroupConfig(g *EntryGroup, fn func([]EntryOptions) []EntryOptions) {
+	if g == nil || g.parentEntry == nil {
+		return // 根组由 Loader.Load 的入参直接驱动，无持久化源
+	}
+	list, ok := entryOptionsOf(g.parentEntry.options.Config)
+	if !ok {
+		return
+	}
+	updated := fn(list)
+	g.parentEntry.options.Config = updated
+	// 同时写回 Loader.Load 收到的根配置（切片元素共享），
+	// 这样调用方把同一份配置再 Load 一次时不会把移动回滚。
+	for i := range g.tree.loader.rootOptions {
+		if g.tree.loader.rootOptions[i].ID == g.parentEntry.ID() {
+			g.tree.loader.rootOptions[i].Config = updated
+		}
+	}
+}
+
+// groupComponent 内置分组插件：自身不承载业务，其 Fiber 挂载子组，
 // 配置（子入口列表）变化时协调子组而非重启自身。
-var groupPlugin *Plugin
+var groupComponent *Component
 
 func init() {
-	groupPlugin = &Plugin{
+	groupComponent = &Component{
 		Name: "group",
 		Apply: func(ctx *Context, config any) error {
 			entry := ctx.Entry()
@@ -714,6 +773,9 @@ func (t *EntryTree) Create(options EntryOptions, parent string, position int) (*
 	if options.ID == "" {
 		options.ID = t.ensureID()
 	}
+	if err := validateEntryOptions(options); err != nil {
+		return nil, err
+	}
 	if _, dup := t.store[options.ID]; dup {
 		return nil, fmt.Errorf("cordis: duplicate entry id %q", options.ID)
 	}
@@ -723,6 +785,55 @@ func (t *EntryTree) Create(options EntryOptions, parent string, position int) (*
 	created := e.options
 	t.commit(EntryChange{ID: created.ID, Group: g, Options: &created})
 	return e, nil
+}
+
+// Patch 局部修改入口声明，未给出的字段保留原值（上游 Entry.update
+// 的部分 options 语义）。需要整体替换时用 Update。
+func (t *EntryTree) Patch(id string, patch EntryPatch) error {
+	e, err := t.Resolve(id)
+	if err != nil {
+		return err
+	}
+	opt := e.options
+	if patch.Name != nil {
+		opt.Name = *patch.Name
+	}
+	if patch.Config != nil {
+		opt.Config = *patch.Config
+	}
+	if patch.Group != nil {
+		opt.Group = *patch.Group
+	}
+	if patch.Disabled != nil {
+		opt.Disabled = *patch.Disabled
+	}
+	if patch.Inject != nil {
+		opt.Inject = *patch.Inject
+	}
+	if patch.Isolate != nil {
+		opt.Isolate = *patch.Isolate
+	}
+	if patch.Intercept != nil {
+		opt.Intercept = *patch.Intercept
+	}
+	parent := entryPath(e)
+	if patch.Parent != nil {
+		parent = *patch.Parent
+	}
+	position := -1
+	if patch.Position != nil {
+		position = *patch.Position
+	}
+	return t.Update(id, opt, parent, position)
+}
+
+// entryPath 返回入口所属分组的全路径 ID（根组为空串）。
+func entryPath(e *Entry) string {
+	parts := make([]string, 0, 2)
+	for cur := e.parent.parentEntry; cur != nil; cur = cur.parent.parentEntry {
+		parts = append([]string{cur.options.ID}, parts...)
+	}
+	return strings.Join(parts, ":")
 }
 
 // Remove 按全路径 ID 移除入口。
@@ -746,6 +857,10 @@ func (t *EntryTree) Update(id string, options EntryOptions, parent string, posit
 	if err != nil {
 		return err
 	}
+	options.ID = e.options.ID
+	if err := validateEntryOptions(options); err != nil {
+		return err
+	}
 	source := e.parent
 	legacy := e.options
 	target, err := t.resolveGroup(parent)
@@ -765,6 +880,32 @@ func (t *EntryTree) Update(id string, options EntryOptions, parent string, posit
 	}
 	e.update(options)
 	if moved {
+		moved := e.options
+		mutateGroupConfig(source, func(list []EntryOptions) []EntryOptions {
+			out := make([]EntryOptions, 0, len(list))
+			for _, opt := range list {
+				if opt.ID != moved.ID {
+					out = append(out, opt)
+				}
+			}
+			return out
+		})
+		mutateGroupConfig(target, func(list []EntryOptions) []EntryOptions {
+			out := make([]EntryOptions, 0, len(list)+1)
+			for _, opt := range list {
+				if opt.ID != moved.ID {
+					out = append(out, opt)
+				}
+			}
+			at := position
+			if at < 0 || at > len(out) {
+				at = len(out)
+			}
+			out = append(out, EntryOptions{})
+			copy(out[at+1:], out[at:])
+			out[at] = moved
+			return out
+		})
 		t.commit(EntryChange{ID: legacy.ID, Group: target, From: source, Options: &e.options, Legacy: &legacy})
 	}
 	return nil
@@ -785,9 +926,10 @@ func (t *EntryTree) Stop() {
 type Loader struct {
 	tree        *EntryTree
 	ctx         *Context
-	resolve     func(name string) (*Plugin, error)
+	resolve     func(name string) (*Component, error)
 	entryFibers map[*Fiber]*Entry
-	builtins    map[string]*Plugin
+	builtins    map[string]*Component
+	rootOptions []EntryOptions // 最近一次 Load 的配置源（跨组移动会写回）
 	enableLogs  bool
 }
 
@@ -796,13 +938,13 @@ type Loader struct {
 // resolve 是插件解析器：以入口配置的 Name 定位 Plugin 定义，
 // 对应官方实现的动态模块导入。所有入口结构操作
 // （Load/Create/Remove/Update）经 DoSync 在调度器上执行。
-func NewLoader(app *App, resolve func(name string) (*Plugin, error)) *Loader {
+func NewLoader(app *App, resolve func(name string) (*Component, error)) *Loader {
 	l := &Loader{
 		resolve:     resolve,
 		entryFibers: make(map[*Fiber]*Entry),
 		// 内置插件：入口以 "cordis:<name>" 命名即可命中（官方实现的
 		// builtins 表，默认带上内部分组插件）。
-		builtins: map[string]*Plugin{"group": groupPlugin},
+		builtins: map[string]*Component{"group": groupComponent},
 	}
 	app.DoSync(func(ctx *Context) {
 		l.ctx = ctx
@@ -814,7 +956,7 @@ func NewLoader(app *App, resolve func(name string) (*Plugin, error)) *Loader {
 		if _, err := ctx.On("internal/plugin", func(_ *Context, args ...any) any {
 			for _, arg := range args {
 				if f, ok := arg.(*Fiber); ok {
-					l.onPluginEvent(f)
+					l.onComponentEvent(f)
 				}
 			}
 			return nil
@@ -832,6 +974,7 @@ func (l *Loader) Tree() *EntryTree { return l.tree }
 // Load 以声明式配置协调根组（在调度器上执行并等待稳定）。
 func (l *Loader) Load(options []EntryOptions) {
 	l.ctx.app.DoSync(func(ctx *Context) {
+		l.rootOptions = options
 		l.tree.Load(options)
 	})
 	l.ctx.app.Wait()
@@ -879,6 +1022,19 @@ func (l *Loader) Update(id string, options EntryOptions, parent string, position
 	return nil
 }
 
+// Patch 局部修改入口声明（在调度器上执行并等待稳定）。
+func (l *Loader) Patch(id string, patch EntryPatch) error {
+	var err error
+	l.ctx.app.DoSync(func(ctx *Context) {
+		err = l.tree.Patch(id, patch)
+	})
+	if err != nil {
+		return err
+	}
+	l.ctx.app.Wait()
+	return nil
+}
+
 // Stop 移除全部入口并停止 loader（在调度器上执行）。
 func (l *Loader) Stop() {
 	l.ctx.app.DoSync(func(ctx *Context) {
@@ -887,7 +1043,7 @@ func (l *Loader) Stop() {
 	l.ctx.app.Wait()
 }
 
-func (l *Loader) resolvePlugin(name string) (*Plugin, error) {
+func (l *Loader) resolveComponent(name string) (*Component, error) {
 	if rest, ok := strings.CutPrefix(name, "cordis:"); ok {
 		p, ok := l.builtins[rest]
 		if !ok {
@@ -902,7 +1058,7 @@ func (l *Loader) resolvePlugin(name string) (*Plugin, error) {
 }
 
 // Builtins 追加/覆盖内置插件表（键为 "cordis:" 前缀之后的名字）。
-func (l *Loader) Builtins(m map[string]*Plugin) {
+func (l *Loader) Builtins(m map[string]*Component) {
 	for name, p := range m {
 		l.builtins[name] = p
 	}
@@ -942,11 +1098,11 @@ func (l *Loader) NotifyConfigUpdate() {
 	l.ctx.app.DoSync(func(ctx *Context) { ctx.Emit("loader/config-update") })
 }
 
-// onPluginEvent 处理 internal/plugin 事件，追踪入口根 Fiber
+// onComponentEvent 处理 internal/plugin 事件，追踪入口根 Fiber
 // 的自行卸载：插件调用 ctx.Fiber().Dispose() 主动退出时，
 // 标记入口禁用并提交——防止下次配置协调时意外复活。
 // （loader 自身发起的移除/禁用路径已先行登记，在此排除。）
-func (l *Loader) onPluginEvent(f *Fiber) {
+func (l *Loader) onComponentEvent(f *Fiber) {
 	e, ok := l.entryFibers[f]
 	if !ok {
 		return // 非入口根 Fiber（入口内的子插件等）

@@ -20,10 +20,11 @@ type isolateKey struct {
 type epoch struct {
 	inactive bool
 	deps     []int
+	revision uint64 // restart / replace 递增，保证「依赖未变也要重载」
 }
 
 func (e epoch) equal(o epoch) bool {
-	if e.inactive != o.inactive || len(e.deps) != len(o.deps) {
+	if e.inactive != o.inactive || e.revision != o.revision || len(e.deps) != len(o.deps) {
 		return false
 	}
 	for i, v := range e.deps {
@@ -39,7 +40,8 @@ var inactiveEpoch = epoch{inactive: true}
 // localUpdateHook 一个 fiber 局部 internal/update 钩子。
 // 以指针保存：注销时按指针摘除（函数值不可比较）。
 type localUpdateHook struct {
-	fn Listener
+	fn      Listener
+	prepend bool // ListenOptions{Prepend: true}：插到局部链头部
 	// removed 与事件 hook 同理：分发走快照，执行前须复查注销标志。
 	removed bool
 }
@@ -54,15 +56,20 @@ type localUpdateHook struct {
 // 直到现状与目标一致——这与官方实现的 inertia 链（reload/unload
 // 相互链式触发）完全等价。
 type Fiber struct {
-	app         *App
-	uid         int
-	parent      *Context
-	ctx         *Context
-	config      any
-	runtime     *Runtime
-	inject      map[string]any
-	deps        map[string]*impl // 当前满足的依赖（对应 _store）
-	store       map[string]*impl // 对外可见服务快照；nil 表示未加载
+	app       *App
+	uid       int
+	parent    *Context
+	ctx       *Context
+	config    any // 最近一次已解析的配置（供 Config() 与监听器读取）
+	rawConfig any // 声明的原始配置；每次 reload 都重新解析它
+	runtime   *Runtime
+	inject    map[string]any
+	deps      map[string]*impl // 当前满足的依赖（对应 _store）
+	store     map[string]*impl // 对外可见服务快照；nil 表示未加载
+	// meta 是 inject 声明里的非 nil 配置（对应官方 fiber.inject 元数据）。
+	// 它只作为 InterceptOf 的**最远一层**：intercept 链上的同名键
+	// 优先覆盖它（上游 #206），不再写进上下文的 intercepts 层。
+	meta        map[string]any
 	disposables *disposableList
 	// localUpdates 是注册在**本 fiber** 上的 internal/update 钩子
 	// （注册序）。刻意不随卸载回收：Update 之后钩子仍须存活，否则
@@ -70,11 +77,13 @@ type Fiber struct {
 	// 注销清空（见 Registry 的注销步骤）。
 	localUpdates []*localUpdateHook
 	dispose      Dispose // 注销本 fiber 的清理函数（plugin 注册时生成）
+	unregister   func()  // 从当前 Runtime 摘除自己；Replace 后指向新 Runtime
 
 	err         error
 	ep          epoch
-	loadedEpoch epoch // 当前已加载实例对应的目标视图
-	forceReload bool  // Update 触发的强制卸载-重载
+	loadedEpoch epoch  // 当前已加载实例对应的目标视图
+	forceReload bool   // Update 触发的强制卸载-重载
+	revision    uint64 // 每次 restart / replace 递增（对应官方 epoch 的 revision）
 	state       FiberState
 	disposed    bool
 	pumping     bool
@@ -103,23 +112,23 @@ func newFiber(parent *Context, config any, inject map[string]any, rt *Runtime) *
 		uid:         app.root.registry.nextUID(),
 		parent:      parent,
 		config:      config,
+		rawConfig:   config,
 		runtime:     rt,
 		inject:      inject,
 		deps:        map[string]*impl{},
 		disposables: newDisposableList(),
 		ep:          inactiveEpoch,
 	}
-	var intercepts map[string]any
 	for name, cfg := range inject {
 		if cfg == nil {
 			continue
 		}
-		if intercepts == nil {
-			intercepts = make(map[string]any)
+		if f.meta == nil {
+			f.meta = make(map[string]any)
 		}
-		intercepts[name] = cfg
+		f.meta[name] = cfg
 	}
-	f.ctx = parent.extend(f, nil, intercepts)
+	f.ctx = parent.extend(f, nil, nil)
 	app.root.events.Emit(f.ctx, "internal/plugin", f)
 	for name := range inject {
 		f.checkImpl(name)
@@ -291,13 +300,37 @@ func (f *Fiber) doLoad() {
 	}
 }
 
+// resolve 按本次加载重新解析配置：先走 internal/config 链，链尾
+// 才调用 Component.Validate。上游 #134 起每次 reload 都重新解析，
+// 因此依赖变化触发的重载也会再次校验，并可被 internal/config 拦截。
+func (f *Fiber) resolve() (any, error) {
+	var resolveErr error
+	cfg := f.ctx.Waterfall("internal/config", func() any {
+		resolved, err := resolveConfig(f.runtime.plugin, f.rawConfig)
+		if err != nil {
+			resolveErr = err
+			return nil
+		}
+		return resolved
+	}, f)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	return cfg, nil
+}
+
 func (f *Fiber) execute() (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("plugin %s apply panic: %v", f.name(), r)
 		}
 	}()
-	return f.runtime.plugin.Apply(f.ctx, f.config)
+	cfg, err := f.resolve()
+	if err != nil {
+		return err
+	}
+	f.config = cfg
+	return f.runtime.plugin.Apply(f.ctx, cfg)
 }
 
 func (f *Fiber) doUnload() {
@@ -423,7 +456,7 @@ func (f *Fiber) safeCheck(im *impl) (ok bool) {
 // refresh 依据依赖满足情况推导目标 epoch。
 func (f *Fiber) refresh() {
 	if len(f.inject) == 0 {
-		f.setEpoch(epoch{})
+		f.setEpoch(epoch{revision: f.revision})
 		return
 	}
 	names := make([]string, 0, len(f.inject))
@@ -431,7 +464,7 @@ func (f *Fiber) refresh() {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	ep := epoch{deps: make([]int, 0, len(names))}
+	ep := epoch{deps: make([]int, 0, len(names)), revision: f.revision}
 	for _, name := range names {
 		im, ok := f.deps[name]
 		if !ok {
@@ -606,9 +639,16 @@ func (f *Fiber) OnUpdate(hook func(config any, noSave bool) bool) Dispose {
 
 // addLocalUpdate 登记一个 fiber 局部 internal/update 监听器，
 // 返回从链上摘除它的 Dispose（幂等）。
-func (f *Fiber) addLocalUpdate(listener Listener) Dispose {
+func (f *Fiber) addLocalUpdate(listener Listener, prepend ...bool) Dispose {
 	h := &localUpdateHook{fn: listener}
-	f.localUpdates = append(f.localUpdates, h)
+	if len(prepend) > 0 {
+		h.prepend = prepend[0]
+	}
+	if h.prepend {
+		f.localUpdates = append([]*localUpdateHook{h}, f.localUpdates...)
+	} else {
+		f.localUpdates = append(f.localUpdates, h)
+	}
 	return func() {
 		h.removed = true
 		for i, cur := range f.localUpdates {
@@ -655,6 +695,7 @@ func (f *Fiber) Update(config any, noSave ...bool) error {
 			hookErr = fmt.Errorf("internal/update of %s: %v", f.name(), r)
 		}()
 		f.ctx.Waterfall("internal/update", func() any {
+			f.rawConfig = config
 			f.config = cfg
 			f.err = nil
 			f.restart()
@@ -668,8 +709,9 @@ func (f *Fiber) Update(config any, noSave ...bool) error {
 }
 
 func (f *Fiber) restart() {
-	// 即使 epoch 净变化为零（依赖集合与配置均未变），
-	// Update 也要求走一遍完整的卸载-重载循环。
+	// 即使依赖集合未变，Update / Restart / Replace 也要求走一遍
+	// 完整的卸载-重载循环：revision 递增使目标 epoch 必然不同。
+	f.revision++
 	f.forceReload = true
 	f.setEpoch(inactiveEpoch)
 	f.refresh()

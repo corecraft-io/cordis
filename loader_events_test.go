@@ -49,7 +49,7 @@ func TestLoaderEventSurface(t *testing.T) {
 		})
 	})
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -94,11 +94,11 @@ func TestLoaderEntriesAndWait(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
-	h.plugins["waiter"] = &cordis.Plugin{
+	h.plugins["waiter"] = &cordis.Component{
 		Name:   "waiter",
 		Inject: map[string]any{"missing": nil},
 		Apply:  func(*cordis.Context, any) error { return nil },
@@ -134,7 +134,7 @@ func TestLoaderLocate(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -157,11 +157,11 @@ func TestLoaderLocate(t *testing.T) {
 
 	// 入口内的子插件（非入口根实例）也应定位回该入口。
 	var nested *cordis.Fiber
-	nestedPlugin := &cordis.Plugin{
+	nestedPlugin := &cordis.Component{
 		Name:  "nested",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
-	h.plugins["holder"] = &cordis.Plugin{
+	h.plugins["holder"] = &cordis.Component{
 		Name: "holder",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			f, err := ctx.Plugin(nestedPlugin, nil)
@@ -191,11 +191,11 @@ func TestLoaderBuiltins(t *testing.T) {
 	rec := &logRecorder{}
 	h.app.Logger().Capture(rec.record)
 
-	leaf := &cordis.Plugin{
+	leaf := &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
-	h.loader.Builtins(map[string]*cordis.Plugin{"leaf": leaf})
+	h.loader.Builtins(map[string]*cordis.Component{"leaf": leaf})
 
 	h.loader.Load([]cordis.EntryOptions{
 		{ID: "g", Name: "cordis:group", Group: true, Config: []cordis.EntryOptions{}},
@@ -238,7 +238,7 @@ func TestLoaderLogs(t *testing.T) {
 	rec := &logRecorder{}
 	h.app.Logger().Capture(rec.record)
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -290,14 +290,14 @@ func TestLoaderNestedRealms(t *testing.T) {
 	defer h.close()
 
 	var seen []any
-	h.plugins["bar"] = &cordis.Plugin{
+	h.plugins["bar"] = &cordis.Component{
 		Name: "bar",
 		Apply: func(ctx *cordis.Context, config any) error {
 			_, err := ctx.Provide("bar", config, nil)
 			return err
 		},
 	}
-	h.plugins["foo"] = &cordis.Plugin{
+	h.plugins["foo"] = &cordis.Component{
 		Name:   "foo",
 		Inject: map[string]any{"bar": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -358,14 +358,14 @@ func TestLoaderChangeProviderOrInjector(t *testing.T) {
 		removed int
 		seen    []any
 	)
-	h.plugins["bar"] = &cordis.Plugin{
+	h.plugins["bar"] = &cordis.Component{
 		Name: "bar",
 		Apply: func(ctx *cordis.Context, config any) error {
 			_, err := ctx.Provide("bar", config, nil)
 			return err
 		},
 	}
-	h.plugins["foo"] = &cordis.Plugin{
+	h.plugins["foo"] = &cordis.Component{
 		Name:   "foo",
 		Inject: map[string]any{"bar": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {

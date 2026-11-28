@@ -254,7 +254,7 @@ func (e *Events) Parallel(ctx *Context, name string, args ...any) error {
 			}
 			msgs += err.Error()
 		}
-		return fmt.Errorf("%d errors: %s", len(errs), msgs)
+		return fmt.Errorf("one or more listeners of event %q failed: %s", name, msgs)
 	}
 	return nil
 }
@@ -355,7 +355,7 @@ func (e *Events) routeInternalUpdate(ctx *Context, args ...any) any {
 	if !ok || listener == nil {
 		return nil
 	}
-	return ctx.fiber.addLocalUpdate(listener)
+	return ctx.fiber.addLocalUpdate(listener, opts.Prepend)
 }
 
 // runLocalUpdateHooks 内置 internal/update 钩子（global + prepend）：

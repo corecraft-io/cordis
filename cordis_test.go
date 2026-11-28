@@ -56,7 +56,7 @@ func TestPluginLifecycle(t *testing.T) {
 	defer h.app.Close()
 
 	var order []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "demo",
 		Apply: func(ctx *cordis.Context, config any) error {
 			order = append(order, "apply")
@@ -107,7 +107,7 @@ func TestReactiveCoeffects(t *testing.T) {
 	defer h.app.Close()
 
 	var events []string
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "database",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			events = append(events, "db+")
@@ -115,7 +115,7 @@ func TestReactiveCoeffects(t *testing.T) {
 			return err
 		},
 	}
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Name:   "cache",
 		Inject: map[string]any{"database": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -173,7 +173,7 @@ func TestDependantFirstDispose(t *testing.T) {
 	defer h.app.Close()
 
 	var log []string
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "database",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			// 先注册服务，再注册尾部效果：LIFO 下尾部先回收，
@@ -188,7 +188,7 @@ func TestDependantFirstDispose(t *testing.T) {
 			return err
 		},
 	}
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Name:   "consumer",
 		Inject: map[string]any{"database": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -220,8 +220,8 @@ func TestIsolation(t *testing.T) {
 
 	var activated int
 	var seenFoo any
-	newConsumer := func() *cordis.Plugin {
-		return &cordis.Plugin{
+	newConsumer := func() *cordis.Component {
+		return &cordis.Component{
 			Inject: map[string]any{"foo": nil},
 			Apply: func(ctx *cordis.Context, _ any) error {
 				activated++
@@ -254,7 +254,7 @@ func TestIsolation(t *testing.T) {
 	}
 
 	// realm-1 域内的提供者插件注册服务 → 仅 realm-1 依赖者激活。
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "foo-provider",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.Provide("foo", 200, nil)
@@ -289,8 +289,8 @@ func TestSharedRealm(t *testing.T) {
 	defer h.app.Close()
 
 	var activated int
-	newConsumer := func() *cordis.Plugin {
-		return &cordis.Plugin{
+	newConsumer := func() *cordis.Component {
+		return &cordis.Component{
 			Inject: map[string]any{"foo": nil},
 			Apply:  func(*cordis.Context, any) error { activated++; return nil },
 		}
@@ -316,7 +316,7 @@ func TestHotReload(t *testing.T) {
 
 	var applied, disposed int
 	var seenConfig string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "server",
 		Apply: func(ctx *cordis.Context, config any) error {
 			applied++
@@ -354,7 +354,7 @@ func TestFailureAndRecovery(t *testing.T) {
 
 	var applied, disposed int
 	fail := true
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "flaky",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			applied++
@@ -403,7 +403,7 @@ func TestConfigValidation(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
 
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "strict",
 		Validate: func(config any) (any, error) {
 			s, ok := config.(string)
@@ -445,12 +445,12 @@ func TestPluginErrorContract(t *testing.T) {
 	defer h.app.Close()
 
 	h.run(func(ctx *cordis.Context) {
-		if f, err := ctx.Plugin(&cordis.Plugin{Name: "bad"}, nil); err == nil || f != nil {
+		if f, err := ctx.Plugin(&cordis.Component{Name: "bad"}, nil); err == nil || f != nil {
 			t.Fatalf("invalid plugin must return (nil, err), got (%v, %v)", f, err)
 		}
 	})
 
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "strict",
 		Validate: func(config any) (any, error) {
 			if s, ok := config.(string); ok {
@@ -535,7 +535,7 @@ func TestEpochChase(t *testing.T) {
 
 	// 依赖者在卸载过程中目标视图再次改变：最终应收敛到最新目标。
 	var events []string
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "db",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			events = append(events, "db+")
@@ -543,7 +543,7 @@ func TestEpochChase(t *testing.T) {
 			return err
 		},
 	}
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Name:   "app",
 		Inject: map[string]any{"db": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -587,7 +587,7 @@ func TestEventListenerCleanup(t *testing.T) {
 	defer h.app.Close()
 
 	var ticks int
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "ticker",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.On("tick", func(*cordis.Context, ...any) any {
@@ -626,14 +626,14 @@ func TestRootCloseCascades(t *testing.T) {
 	defer h.app.Close()
 
 	var log []string
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "db",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.Provide("db", 1, nil)
 			return err
 		},
 	}
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Name:   "app",
 		Inject: map[string]any{"db": nil},
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -661,7 +661,7 @@ func TestCheckFunction(t *testing.T) {
 	// 提供者以 check 声明健康度：check 失败时服务虽已注册，
 	// 依赖仍视为未满足（checkImpl 在 notify 时重新评估）。
 	healthy := false
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "db",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.Provide("db", "conn", func() bool { return healthy })
@@ -669,7 +669,7 @@ func TestCheckFunction(t *testing.T) {
 		},
 	}
 	var activated int
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Inject: map[string]any{"db": nil},
 		Apply:  func(*cordis.Context, any) error { activated++; return nil },
 	}
@@ -707,7 +707,7 @@ func TestSchedulerUnboundedQueue(t *testing.T) {
 		defer close(done)
 		h.app.DoSync(func(ctx *cordis.Context) {
 			for i := 0; i < 1100; i++ {
-				p := &cordis.Plugin{
+				p := &cordis.Component{
 					Name:  fmt.Sprintf("p%d", i),
 					Apply: func(*cordis.Context, any) error { return nil },
 				}
@@ -740,7 +740,7 @@ func TestDisposePanicLogged(t *testing.T) {
 	})
 
 	var order []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "panicky",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			if _, err := ctx.Effect("boom", func() (cordis.Dispose, error) {
@@ -800,14 +800,14 @@ func TestServiceHiddenWhileProviderUnloading(t *testing.T) {
 		}
 	)
 
-	bystander := &cordis.Plugin{
+	bystander := &cordis.Component{
 		Name: "bystander",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			bystanderCtx = ctx // 未声明对 db 的依赖
 			return nil
 		},
 	}
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "db",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			if _, err := ctx.Provide("db", "conn", nil); err != nil {
@@ -964,7 +964,7 @@ func TestConcurrentPluginRegistration(t *testing.T) {
 			defer wg.Done()
 			fs := make([]*cordis.Fiber, 0, perGoroutine)
 			for i := 0; i < perGoroutine; i++ {
-				p := &cordis.Plugin{
+				p := &cordis.Component{
 					Name:  fmt.Sprintf("g%d-p%d", g, i),
 					Apply: func(*cordis.Context, any) error { return nil },
 				}
@@ -1330,7 +1330,7 @@ func TestUpdateEventHookScope(t *testing.T) {
 	)
 	// ownerCtx 是首个实例自己的上下文（在 Apply 内捕获）。
 	var ownerCtx *cordis.Context
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "p",
 		Apply: func(ctx *cordis.Context, config any) error {
 			applied = append(applied, config.(int))
@@ -1404,7 +1404,7 @@ func TestUpdateHookNoSaveAndVeto(t *testing.T) {
 		applied []string
 		flags   []bool
 	)
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "p",
 		Apply: func(_ *cordis.Context, config any) error {
 			applied = append(applied, config.(string))
@@ -1459,7 +1459,7 @@ func TestUpdateHookDuplicateNextIsReported(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
 
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name:  "p",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}
@@ -1609,7 +1609,7 @@ func TestUpdateReportsReloadFailureAsynchronously(t *testing.T) {
 	defer h.app.Close()
 
 	fail := false
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "p",
 		Apply: func(*cordis.Context, any) error {
 			if fail {
@@ -1643,7 +1643,7 @@ func TestUpdateReportsReloadFailureAsynchronously(t *testing.T) {
 	}
 
 	// 校验失败仍是即时错误（与钩子错误同属"调用前"可判定的一类）。
-	strict := &cordis.Plugin{
+	strict := &cordis.Component{
 		Name:     "strict",
 		Validate: func(any) (any, error) { return nil, errors.New("bad config") },
 		Apply:    func(*cordis.Context, any) error { return nil },
@@ -1669,7 +1669,7 @@ func TestEffectIterPanicReclaimsYielded(t *testing.T) {
 	defer h.app.Close()
 
 	var seq []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "iter",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			ctx.EffectIter("iter", func(yield func(cordis.Dispose)) {
@@ -1699,7 +1699,7 @@ func TestEffectIterPanicReclaimsYielded(t *testing.T) {
 	// 正常注册的部分不受影响：全局卸载仍按 LIFO 回收。
 	//（创建与注销分两次 settle，否则注销发生在加载之前，效果根本没登记。）
 	seq = nil
-	p2 := &cordis.Plugin{
+	p2 := &cordis.Component{
 		Name: "iter2",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			ctx.EffectIter("iter", func(yield func(cordis.Dispose)) {
@@ -1732,7 +1732,7 @@ func TestFailedFiberDoesNotReenterOnDependencyRefresh(t *testing.T) {
 
 	fail := true
 	var attempts int
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name:   "flaky",
 		Inject: map[string]any{"db": nil},
 		Apply: func(*cordis.Context, any) error {
@@ -1796,8 +1796,8 @@ func TestRegistryIteration(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
 
-	p1 := &cordis.Plugin{Name: "one", Apply: func(*cordis.Context, any) error { return nil }}
-	p2 := &cordis.Plugin{Name: "two", Apply: func(*cordis.Context, any) error { return nil }}
+	p1 := &cordis.Component{Name: "one", Apply: func(*cordis.Context, any) error { return nil }}
+	p2 := &cordis.Component{Name: "two", Apply: func(*cordis.Context, any) error { return nil }}
 
 	h.run(func(ctx *cordis.Context) {
 		if _, err := ctx.Plugin(p1, nil); err != nil {
@@ -1825,18 +1825,18 @@ func TestRegistryIteration(t *testing.T) {
 			t.Fatalf("runtime fibers: %d", len(fibers))
 		}
 		// ForEach 遍历的是快照：回调内增删不影响本轮。
-		ctx.Registry().ForEach(func(p *cordis.Plugin, rt *cordis.Runtime) {
-			if rt.Plugin() != p {
+		ctx.Registry().ForEach(func(p *cordis.Component, rt *cordis.Runtime) {
+			if rt.Component() != p {
 				t.Fatal("ForEach: plugin/runtime mismatch")
 			}
 		})
 		// Entries() 等价的配对形式（官方 registry.entries()）。
 		var pairs []string
 		for _, item := range ctx.Registry().Entries() {
-			if item.Runtime.Plugin() != item.Plugin {
+			if item.Runtime.Component() != item.Component {
 				t.Fatal("Entries: plugin/runtime mismatch")
 			}
-			pairs = append(pairs, item.Plugin.Name)
+			pairs = append(pairs, item.Component.Name)
 		}
 		if fmt.Sprint(pairs) != fmt.Sprint([]string{"one", "two"}) {
 			t.Fatalf("Entries(): %v", pairs)
@@ -1986,7 +1986,7 @@ func TestFiberEffectsIntrospection(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
 
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "holder",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			for _, label := range []string{"conn", "listener", "timer"} {
@@ -2032,7 +2032,7 @@ func TestFiberRestart(t *testing.T) {
 	defer h.app.Close()
 
 	var applied []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name:  "p",
 		Apply: func(_ *cordis.Context, config any) error { applied = append(applied, fmt.Sprint(config)); return nil },
 	}
@@ -2059,7 +2059,7 @@ func TestFiberRestart(t *testing.T) {
 
 	// 失败实例的 Restart 不重入（配置与状态都不变）。
 	fail := true
-	flaky := &cordis.Plugin{
+	flaky := &cordis.Component{
 		Name: "flaky",
 		Apply: func(*cordis.Context, any) error {
 			if fail {
@@ -2102,7 +2102,7 @@ func TestContextIsAndInjectList(t *testing.T) {
 
 	// 数组形式：两个必选依赖，等价于 map[string]any{"a": nil, "b": nil}。
 	var seen []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name:   "consumer",
 		Inject: cordis.InjectList("a", "b"),
 		Apply: func(ctx *cordis.Context, _ any) error {
@@ -2246,7 +2246,7 @@ func TestEffectDisposeVariants(t *testing.T) {
 		cleaned int
 		applied int
 	)
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "owner",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			applied++
@@ -2516,7 +2516,7 @@ func TestInternalUpdateSkipsRemovedLocalHook(t *testing.T) {
 
 	var removed, remaining int
 	var perr error
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "local-hooks",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			// 原始 internal/update 监听器必须自己调用 next 才继续链。
@@ -2569,7 +2569,7 @@ func TestFiberDisposeSettlesPendingAndFailed(t *testing.T) {
 		var f *cordis.Fiber
 		var perr error
 		h.run(func(ctx *cordis.Context) {
-			f, perr = ctx.Plugin(&cordis.Plugin{
+			f, perr = ctx.Plugin(&cordis.Component{
 				Name:   "starved",
 				Inject: map[string]any{"never-provided": nil},
 				Apply:  func(*cordis.Context, any) error { return nil },
@@ -2614,7 +2614,7 @@ func TestFiberDisposeSettlesPendingAndFailed(t *testing.T) {
 		var f *cordis.Fiber
 		var perr error
 		h.run(func(ctx *cordis.Context) {
-			f, perr = ctx.Plugin(&cordis.Plugin{
+			f, perr = ctx.Plugin(&cordis.Component{
 				Name:  "boom",
 				Apply: func(*cordis.Context, any) error { return errors.New("boom") },
 			}, nil)
@@ -2658,7 +2658,7 @@ func TestUpdateValidationFailureKeepsRunningComponent(t *testing.T) {
 	defer h.app.Close()
 
 	applied := 0
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "validated",
 		Validate: func(config any) (any, error) {
 			m, _ := config.(map[string]any)
@@ -2700,7 +2700,7 @@ func TestUpdateDroppedFailureKeepsFiberFailed(t *testing.T) {
 	defer h.app.Close()
 
 	fail := false
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "flaky",
 		Apply: func(*cordis.Context, any) error {
 			if fail {
@@ -2724,6 +2724,277 @@ func TestUpdateDroppedFailureKeepsFiberFailed(t *testing.T) {
 	}
 }
 
+// 上游 #206：inject 元数据是最低优先级的拦截层，显式 Intercept
+// 派生的层压在它上面（此前 Go 侧方向相反）。
+func TestInjectMetadataYieldsToIntercept(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	// inject 的键同时是必选依赖：先提供一个同名服务，让实例能加载。
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.Provide("logger", "service", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	p := &cordis.Component{
+		Name:   "meta",
+		Inject: map[string]any{"logger": map[string]any{"name": "injected"}},
+		Apply: func(ctx *cordis.Context, _ any) error {
+			if got := ctx.Logger().Name(); got != "explicit" {
+				t.Errorf("logger name: %q, want explicit", got)
+			}
+			return nil
+		},
+	}
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		_, perr = ctx.Intercept("logger", map[string]any{"name": "explicit"}).Plugin(p, nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+
+	var fallback string
+	h.run(func(ctx *cordis.Context) {
+		_, err := ctx.Plugin(&cordis.Component{
+			Name:   "meta-fallback",
+			Inject: map[string]any{"logger": map[string]any{"name": "injected"}},
+			Apply: func(ctx *cordis.Context, _ any) error {
+				fallback = ctx.Logger().Name()
+				return nil
+			},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if fallback != "injected" {
+		t.Fatalf("fallback logger name: %q, want injected", fallback)
+	}
+}
+
+// 上游 #134：每次 reload 都重新解析配置（依赖变化触发的重载也要
+// 走一遍 Validate），并可用 internal/config 拦截。
+func TestConfigResolvedOnEveryReload(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var resolved int
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Plugin(&cordis.Component{
+			Name: "validated",
+			Validate: func(cfg any) (any, error) {
+				resolved++
+				return cfg, nil
+			},
+			Apply: func(*cordis.Context, any) error { return nil },
+		}, map[string]any{"n": 1})
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if resolved < 1 {
+		t.Fatalf("initial resolve count: %d", resolved)
+	}
+	h.run(func(ctx *cordis.Context) {
+		perr = f.Restart()
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if resolved < 2 {
+		t.Fatalf("restart did not re-resolve config: %d", resolved)
+	}
+}
+
+func TestInternalConfigInterception(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var got any
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.On("internal/config", func(_ *cordis.Context, args ...any) any {
+			next, _ := args[len(args)-1].(func() any)
+			cfg, _ := next().(map[string]any)
+			cfg["n"] = 42
+			return cfg
+		}); err != nil {
+			perr = err
+			return
+		}
+		_, perr = ctx.Plugin(&cordis.Component{
+			Name: "config-hook",
+			Apply: func(_ *cordis.Context, cfg any) error {
+				got = cfg
+				return nil
+			},
+		}, map[string]any{"n": 1})
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if cfg, ok := got.(map[string]any); !ok || cfg["n"] != 42 {
+		t.Fatalf("apply config: %v, want n=42", got)
+	}
+}
+
+// 上游 #266：registry.replace() 原地换组件，Fiber 身份与效果位置
+// 保留，旧效果被回收、新组件的 Apply 生效。
+func TestRegistryReplaceKeepsFiberIdentity(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var oldApplies, newApplies int
+	old := &cordis.Component{
+		Name: "old",
+		Apply: func(ctx *cordis.Context, _ any) error {
+			oldApplies++
+			_, err := ctx.Effect("old-effect", func() (cordis.Dispose, error) {
+				return func() {}, nil
+			})
+			return err
+		},
+	}
+	next := &cordis.Component{
+		Name: "new",
+		Apply: func(ctx *cordis.Context, _ any) error {
+			newApplies++
+			_, err := ctx.Effect("new-effect", func() (cordis.Dispose, error) {
+				return func() {}, nil
+			})
+			return err
+		},
+	}
+
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) { f, perr = ctx.Plugin(old, nil) })
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	uid := f.UID()
+
+	h.run(func(ctx *cordis.Context) {
+		var fibers []*cordis.Fiber
+		fibers, perr = ctx.Registry().Replace(old, next)
+		if perr == nil && (len(fibers) != 1 || fibers[0] != f) {
+			perr = fmt.Errorf("replace returned %v, want the original fiber", fibers)
+		}
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if f.UID() != uid {
+		t.Fatalf("uid changed: %d → %d", uid, f.UID())
+	}
+	if f.State() != cordis.StateActive {
+		t.Fatalf("state: %v, want active", f.State())
+	}
+	if oldApplies != 1 || newApplies != 1 {
+		t.Fatalf("applies: old=%d new=%d", oldApplies, newApplies)
+	}
+	if got := fmt.Sprint(f.Effects()); got != "[new-effect]" {
+		t.Fatalf("effects after replace: %s", got)
+	}
+	if registered := h.doSync(func(ctx *cordis.Context) any {
+		return ctx.Registry().Get(next) != nil
+	}); registered != true {
+		t.Fatal("new component not registered")
+	}
+}
+
+// 上游 core/events.spec.ts: prepend 的局部 internal/update 钩子插到
+// 链头；连续 prepend 时后注册的更靠前（d, b, a, c）。
+func TestInternalUpdatePrependOrder(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var order []string
+	var perr error
+	var f *cordis.Fiber
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Plugin(&cordis.Component{
+			Name: "prepend",
+			Apply: func(inner *cordis.Context, _ any) error {
+				listenOn := func(name string, prepend bool) {
+					opts := []cordis.ListenOptions{}
+					if prepend {
+						opts = append(opts, cordis.ListenOptions{Prepend: true})
+					}
+					_, err := inner.On("internal/update", func(_ *cordis.Context, args ...any) any {
+						order = append(order, name)
+						next, _ := args[len(args)-1].(func() any)
+						if next == nil {
+							return nil
+						}
+						return next()
+					}, opts...)
+					if err != nil {
+						perr = err
+					}
+				}
+				listenOn("a", false)
+				listenOn("b", true)
+				listenOn("c", false)
+				listenOn("d", true)
+				return nil
+			},
+		}, map[string]any{"n": 0})
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+
+	h.run(func(ctx *cordis.Context) { perr = f.Update(map[string]any{"n": 1}) })
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if fmt.Sprint(order) != fmt.Sprint([]string{"d", "b", "a", "c"}) {
+		t.Fatalf("hook order: %v", order)
+	}
+}
+
+// 上游 #383：官方服务收进 ctx.std 命名空间。Go 无 Proxy，用
+// "std:<name>" 显式服务名与 Std() 访问器表达；旧 Plugin/Plugin()
+// 名字仍作为 deprecated 别名可用。
+func TestStdNamespaceAndDeprecatedAliases(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.ProvideStd("demo", "value", nil); err != nil {
+			perr = err
+		}
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	got := h.doSync(func(ctx *cordis.Context) any {
+		v, ok := ctx.Std().Get("demo")
+		return fmt.Sprintf("%v/%t/%t", v, ok, ctx.Std().Has("demo"))
+	})
+	if got != "value/true/true" {
+		t.Fatalf("std lookup: %v", got)
+	}
+
+	legacy := &cordis.Plugin{Name: "legacy", Apply: func(*cordis.Context, any) error { return nil }}
+	var f *cordis.Fiber
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Plugin(legacy, nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if f.State() != cordis.StateActive {
+		t.Fatalf("deprecated alias instantiated %s", f.State())
+	}
+}
+
 // BenchmarkServiceNotify 度量服务上下线通知的代价：1000 个未声明
 // 该依赖的 Fiber 在场时，单次 provide/dispose 的耗时。
 // 引入倒排索引前该路径逐 fiber 全量扫描（O(全部 Fiber)）。
@@ -2731,7 +3002,7 @@ func BenchmarkServiceNotify(b *testing.B) {
 	app := cordis.New()
 	defer app.Close()
 
-	unrelated := &cordis.Plugin{
+	unrelated := &cordis.Component{
 		Name:   "unrelated",
 		Inject: map[string]any{"never": nil},
 		Apply:  func(*cordis.Context, any) error { return nil },

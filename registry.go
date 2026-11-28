@@ -16,8 +16,12 @@ type Runtime struct {
 	index map[*Fiber]int
 }
 
-// Plugin 返回该 Runtime 对应的插件定义。
-func (rt *Runtime) Plugin() *Plugin { return rt.plugin }
+// Component 返回该 Runtime 对应的组件定义。
+func (rt *Runtime) Component() *Component { return rt.plugin }
+
+// Plugin 是 Component 的旧名。
+// Deprecated: use Component.
+func (rt *Runtime) Plugin() *Plugin { return rt.Component() }
 
 // Name 返回插件名（官方实现 Runtime.name 的同义访问）。
 func (rt *Runtime) Name() string {
@@ -67,11 +71,16 @@ type Registry struct {
 	ctx      *Context // 根上下文
 	counter  int
 	runtimes map[*Plugin]*Runtime
-	order    []*Runtime // 注册序，保证通知的确定性
+	aliases  map[*Plugin]*Plugin // 被 Replace 的旧组件 → 新组件
+	order    []*Runtime          // 注册序，保证通知的确定性
 }
 
 func newRegistry(ctx *Context) *Registry {
-	return &Registry{ctx: ctx, runtimes: make(map[*Plugin]*Runtime)}
+	return &Registry{
+		ctx:      ctx,
+		runtimes: make(map[*Plugin]*Runtime),
+		aliases:  make(map[*Plugin]*Plugin),
+	}
 }
 
 func (r *Registry) nextUID() int {
@@ -83,13 +92,13 @@ func (r *Registry) nextUID() int {
 func (r *Registry) Size() int { return len(r.runtimes) }
 
 // Has 判断插件是否已注册。
-func (r *Registry) Has(p *Plugin) bool {
+func (r *Registry) Has(p *Component) bool {
 	_, ok := r.runtimes[p]
 	return ok
 }
 
 // Get 返回插件的 Runtime。
-func (r *Registry) Get(p *Plugin) *Runtime { return r.runtimes[p] }
+func (r *Registry) Get(p *Component) *Runtime { return r.runtimes[p] }
 
 // Runtimes 按注册序返回全部 Runtime。
 func (r *Registry) Runtimes() []*Runtime {
@@ -99,9 +108,9 @@ func (r *Registry) Runtimes() []*Runtime {
 // Values 等价于 Runtimes()，与官方实现 `registry.values()` 同名。
 func (r *Registry) Values() []*Runtime { return r.Runtimes() }
 
-// Keys 按注册序返回全部已注册插件（官方 `registry.keys()` 的同义访问）。
-func (r *Registry) Keys() []*Plugin {
-	out := make([]*Plugin, 0, len(r.order))
+// Keys 按注册序返回全部已注册组件（官方 `registry.keys()` 的同义访问）。
+func (r *Registry) Keys() []*Component {
+	out := make([]*Component, 0, len(r.order))
 	for _, rt := range r.order {
 		out = append(out, rt.plugin)
 	}
@@ -110,22 +119,22 @@ func (r *Registry) Keys() []*Plugin {
 
 // RegistryItem 注册表的一项：`Plugin → Runtime` 配对。
 type RegistryItem struct {
-	Plugin  *Plugin
-	Runtime *Runtime
+	Component *Component
+	Runtime   *Runtime
 }
 
 // Entries 按注册序返回全部项（官方 `registry.entries()`）。
 func (r *Registry) Entries() []RegistryItem {
 	out := make([]RegistryItem, 0, len(r.order))
 	for _, rt := range r.order {
-		out = append(out, RegistryItem{Plugin: rt.plugin, Runtime: rt})
+		out = append(out, RegistryItem{Component: rt.plugin, Runtime: rt})
 	}
 	return out
 }
 
 // ForEach 按注册序遍历全部插件及其 Runtime（官方 `registry.forEach`）。
 // 回调内不得增删注册表——遍历的是快照，修改会在下一轮才可见。
-func (r *Registry) ForEach(fn func(p *Plugin, rt *Runtime)) {
+func (r *Registry) ForEach(fn func(comp *Component, rt *Runtime)) {
 	for _, rt := range r.Runtimes() {
 		fn(rt.plugin, rt)
 	}
@@ -138,20 +147,20 @@ func resolveConfig(p *Plugin, config any) (any, error) {
 	return p.Validate(config)
 }
 
-// Plugin 在 ctx 下实例化插件：
+// Use 在 ctx 下实例化组件（对应官方 registry.use()）。
 //
-//  1. 创建 Fiber（PENDING），合并 inject 拦截配置到其上下文；
+//  1. 创建 Fiber（PENDING），合并 inject 元数据到其上下文；
 //  2. 以父 fiber 的效果注册——注册动作（入列、解析配置、
 //     首次依赖评估）立即执行，注销动作（冻结 epoch、等待
 //     效果完全回收）在父 fiber 卸载或手动 Dispose 时执行；
 //  3. 依赖满足时由状态机自动驱动 LOADING → ACTIVE。
 //
 // 返回的 Fiber 可用于 Update 热重载与 Dispose 注销。
-func (r *Registry) Plugin(ctx *Context, p *Plugin, config any) (*Fiber, error) {
-	return r.PluginInject(ctx, p, config, nil)
+func (r *Registry) Use(ctx *Context, comp *Component, config any) (*Fiber, error) {
+	return r.UseInject(ctx, comp, config, nil)
 }
 
-// PluginInject 同 Plugin，但以 inject 覆盖插件声明的依赖表。
+// UseInject 同 Use，但以 inject 覆盖组件声明的依赖表。
 // loader 层据此实现入口级依赖声明（EntryOptions.Inject）。
 // inject 为 nil 时沿用 Plugin.Inject。
 //
@@ -161,12 +170,16 @@ func (r *Registry) Plugin(ctx *Context, p *Plugin, config any) (*Fiber, error) {
 //   - (f, err)：配置校验失败——Fiber 已注册并处于 FAILED 状态
 //     （错误同时经日志记录），可经 f.Update 修复或 f.Dispose 注销；
 //   - (f, nil)：成功。
-func (r *Registry) PluginInject(ctx *Context, p *Plugin, config any, inject map[string]any) (*Fiber, error) {
+func (r *Registry) UseInject(ctx *Context, p *Component, config any, inject map[string]any) (*Fiber, error) {
 	if p == nil || p.Apply == nil {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidPlugin, "<nil>")
+		return nil, fmt.Errorf("%w: %s", ErrInvalidComponent, "<nil>")
 	}
 	if err := ctx.fiber.assertActive(); err != nil {
 		return nil, err
+	}
+	// Replace 之后旧组件身份继续可用，解析到接替者。
+	if alias, ok := r.aliases[p]; ok {
+		p = alias
 	}
 	rt := r.runtimes[p]
 	if rt == nil {
@@ -184,7 +197,8 @@ func (r *Registry) PluginInject(ctx *Context, p *Plugin, config any, inject map[
 	f := newFiber(ctx, config, inject, rt)
 	d, err := ctx.fiber.effectStep("ctx.plugin()", func() (disposeStep, error) {
 		remove := rt.add(f)
-		cfg, err := resolveConfig(p, config)
+		f.unregister = remove
+		cfg, err := f.resolve()
 		if err != nil {
 			r.ctx.app.logger.Error("plugin %s config error: %v", p.Name, err)
 			cfgErr = err
@@ -204,10 +218,11 @@ func (r *Registry) PluginInject(ctx *Context, p *Plugin, config any, inject map[
 				f.localUpdates = nil     // 局部更新钩子随实例终结
 				r.ctx.reflect.untrack(f) // 依赖倒排索引随实例注销
 				f.ctx.Emit("internal/plugin", f)
-				if _, ok := r.runtimes[p]; ok {
-					remove()
-					if len(rt.fibers) == 0 {
-						r.deleteRuntime(p)
+				active := f.runtime // Replace 后可能是新 Runtime
+				if active != nil && f.unregister != nil {
+					f.unregister()
+					if len(active.fibers) == 0 && r.runtimes[active.plugin] == active {
+						r.deleteRuntime(active.plugin)
 					}
 				}
 				f.setEpoch(inactiveEpoch)
@@ -228,6 +243,96 @@ func (r *Registry) PluginInject(ctx *Context, p *Plugin, config any, inject map[
 	return f, cfgErr
 }
 
+// Plugin 是 Use 的旧名。
+// Deprecated: use Use.
+func (r *Registry) Plugin(ctx *Context, p *Plugin, config any) (*Fiber, error) {
+	return r.Use(ctx, p, config)
+}
+
+// PluginInject 是 UseInject 的旧名。
+// Deprecated: use UseInject.
+func (r *Registry) PluginInject(ctx *Context, p *Plugin, config any, inject map[string]any) (*Fiber, error) {
+	return r.UseInject(ctx, p, config, inject)
+}
+
+// Replace 原地替换组件：保留已有 Fiber 的身份（uid）、位置与注册表
+// 顺序，只换掉 Apply/Inject 并触发一次完整重载（对应官方
+// registry.replace() 与 fiber._replace()）。
+//
+// 返回的 Fiber 就是被替换的那一批实例；旧组件身份仍可用于 Lookup，
+// 会解析到接替者。若旧组件当前没有实例，返回空切片且不改注册表。
+func (r *Registry) Replace(old, next *Component) ([]*Fiber, error) {
+	if old == nil || old.Apply == nil {
+		return nil, fmt.Errorf("%w: old component", ErrInvalidComponent)
+	}
+	if next == nil || next.Apply == nil {
+		return nil, fmt.Errorf("%w: new component", ErrInvalidComponent)
+	}
+	source := r.runtimes[old]
+	if source == nil {
+		if alias, ok := r.aliases[old]; ok {
+			source = r.runtimes[alias]
+		}
+	}
+	if source == nil {
+		return nil, nil
+	}
+	fibers := source.Fibers()
+	if len(fibers) == 0 {
+		return fibers, nil
+	}
+
+	target := r.runtimes[next]
+	if target == nil {
+		target = &Runtime{plugin: next}
+		r.runtimes[next] = target
+		r.order = append(r.order, target)
+	}
+	if old != next {
+		delete(r.runtimes, old)
+		r.aliases[old] = next
+		for i, cur := range r.order {
+			if cur == source {
+				r.order = append(r.order[:i], r.order[i+1:]...)
+				break
+			}
+		}
+	}
+	inject := make(map[string]any, len(next.Inject))
+	meta := make(map[string]any, len(next.Inject))
+	for k, v := range next.Inject {
+		inject[k] = v
+		if v != nil {
+			meta[k] = v
+		}
+	}
+
+	for _, f := range fibers {
+		r.ctx.reflect.untrack(f)
+		source.remove(f)
+		f.runtime = target
+		f.unregister = target.add(f)
+		f.inject = make(map[string]any, len(inject))
+		for k, v := range inject {
+			f.inject[k] = v
+		}
+		f.meta = make(map[string]any, len(meta))
+		for k, v := range meta {
+			f.meta[k] = v
+		}
+		f.deps = make(map[string]*impl)
+		r.ctx.reflect.track(f)
+		for name := range f.inject {
+			f.checkImpl(name)
+		}
+		f.ctx.Emit("internal/replace", f)
+		f.revision++
+		f.setEpoch(inactiveEpoch)
+		f.refresh()
+	}
+	return fibers, nil
+}
+
 // InjectList 把服务名列表转换为必选依赖声明（对应官方 inject 的
 // **数组形式** `inject: ['a', 'b']`）：值与官方一致，均为 nil，
 // 即"必选依赖、无附加拦截配置"。
@@ -246,16 +351,16 @@ func InjectList(names ...string) map[string]any {
 // Inject 声明动态依赖：deps 满足时执行 apply 并追踪其全部效果，
 // 任一依赖失满足时效果被逆序回收。等价于实例化一个匿名插件。
 func (r *Registry) Inject(ctx *Context, deps map[string]any, apply func(ctx *Context) error) (*Fiber, error) {
-	p := &Plugin{
+	p := &Component{
 		Name:   "inject",
 		Inject: deps,
 		Apply:  func(c *Context, _ any) error { return apply(c) },
 	}
-	return r.Plugin(ctx, p, nil)
+	return r.Use(ctx, p, nil)
 }
 
 // Delete 注销插件的全部实例。
-func (r *Registry) Delete(p *Plugin) {
+func (r *Registry) Delete(p *Component) {
 	rt := r.runtimes[p]
 	if rt == nil {
 		return

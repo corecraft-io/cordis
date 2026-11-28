@@ -5,7 +5,7 @@
 [English](README.md) · **中文**
 
 > 论文《[A Programming Paradigm for Spatiotemporal Composability](https://arxiv.org/abs/2608.25512)》所提出的**时空可组合组件模型**的纯 Go 实现。
-> 零第三方依赖 · 单 goroutine 免锁运行时 · 98 项测试全绿（含 `-race`）· Apache-2.0
+> 零第三方依赖 · 单 goroutine 免锁运行时 · 108 项测试全绿（含 `-race`）· Apache-2.0
 
 ---
 
@@ -16,7 +16,7 @@
 | 维度 | 主张 | 本实现的机制 |
 | --- | --- | --- |
 | **时间维** | 每个副作用都携带**显式的逆操作**，由运行时追踪；组件卸载时环境被完全还原 | `ctx.Effect` / `ctx.Provide` / `ctx.On` 一律返回 `Dispose`，Fiber 卸载时按 **LIFO 逆序**自动回收 |
-| **空间维** | 组件以**协效应（coeffect）**声明对服务的依赖；依赖满足状态变化时，运行时自动驱动组件的加载与卸载 | `Plugin.Inject` 声明依赖 → `epoch` 推导目标视图 → 状态机自动奔跑 |
+| **空间维** | 组件以**协效应（coeffect）**声明对服务的依赖；依赖满足状态变化时，运行时自动驱动组件的加载与卸载 | `Component.Inject` 声明依赖 → `epoch` 推导目标视图 → 状态机自动奔跑 |
 
 一句话：**你只声明「我要什么」和「我怎么创建」，运行时负责在正确的时机创建、在依赖消失时彻底拆掉。**
 
@@ -26,7 +26,7 @@
 
 | 概念 | 论文 / 官方 TS 实现 | 本实现 | 说明 |
 | --- | --- | --- | --- |
-| 组件定义 | plugin | `Plugin` | `Name` + `Inject`（协效应）+ `Validate`（配置校验）+ `Apply`（组件逻辑） |
+| 组件定义 | component | `Component` | `Name` + `Inject`（协效应）+ `Validate`（配置校验）+ `Apply`（组件逻辑） |
 | 组件实例 | fiber / scope | `Fiber` | 持有效果追踪表、依赖快照、对外服务表与生命周期状态机 |
 | 目标视图 | `epoch` | `epoch`（未导出） | 由当前依赖实现集合推导；任何替换都产生新 epoch |
 | 协效应存储 | `ReflectService` | `Reflect` | `isolateKey{name, realm}` → 服务实现的全局映射 |
@@ -48,8 +48,8 @@
 | 事件名 | 字符串或 symbol | 仅字符串 | Go map 没有原型链，官方测试专门防的 `__proto__` / `toString` 污染在 Go 里根本不会发生 |
 | 服务访问 | `Context` 是 Proxy；`Service` 基类、`accessor` / `mixin`、可调用服务、`shadow` / traceable 接收者 | 普通结构体与方法；`Get` / `Provide` / `Intercept` 覆盖同等场景 | Proxy 层是为了让 `ctx.foo` 在 JS 里成为属性读取；Go 显式解析服务。因此官方的 `associate` / `shadow` / `invoke` 三组测试属 **N/A**，不是缺漏 |
 | 效果 | 可为异步（`Promise`、async generator），撤销可 await | 同步 `Dispose`；异步清理用两阶段 `disposeStep{run, wait}` 表达，由 `Wait()` 汇报收敛 | 同上：单调度 goroutine，无 Promise 机制 |
-| 配置校验 | Standard Schema（`~standard.validate`） | `Plugin.Validate func(any) (any, error)` | Go 没有 Standard Schema；错误契约（结构性失败 vs 配置失败）保持一致 |
-| `@Inject` 装饰器 | 类方法装饰器 | N/A | Go 无装饰器；`Plugin.Inject` 与 `ctx.Inject` 表达同一件事 |
+| 配置校验 | Standard Schema（`~standard.validate`） | `Component.Validate func(any) (any, error)` | Go 没有 Standard Schema；错误契约（结构性失败 vs 配置失败）保持一致 |
+| `@Inject` 装饰器 | 类方法装饰器 | N/A | Go 无装饰器；`Component.Inject` 与 `ctx.Inject` 表达同一件事 |
 | `getEffects()` | 带 `children` 的 `EffectMeta` 树 | 按注册序平铺的标签列表 | 官方的生成器效果会为每个 yield 建立子效果对象；Go 的增量效果只是普通撤销动作，没有可挂靠的父节点 |
 | 配置表达式 | 丰富的 `${…}` 形态（跨入口引用、拼接） | 仅 `${env:NAME}` | 其余属于嵌入方职责，本层不发明私有语法 |
 | 日志消息的目标实例 | 每条 `LogMessage` 挂 `WeakRef<Fiber>` | `FiberName` + `UID` | Go 没有弱引用；在 1000 条的缓冲里持强 `*Fiber` 会把已注销实例拖住 |
@@ -63,7 +63,7 @@
 | `associate`（属性注入 `ctx.foo.bar`） | `Context` 不是 Proxy，没有属性访问拦截 | 按名字显式 `ctx.Get` / `ctx.Provide` |
 | `shadow` / traceable 调用者 | 服务值外没有 `this` 绑定层 | 调用方按自己的域解析；`Get` 的可见性本身按域划分 |
 | `invoke`（可调用服务） | Go 没有可调用对象 | 服务值 + 方法，按名字解析 |
-| `@Inject` 装饰器 | Go 无装饰器 | `Plugin.Inject` 与 `ctx.Inject` |
+| `@Inject` 装饰器 | Go 无装饰器 | `Component.Inject` 与 `ctx.Inject` |
 | `accessor` / `mixin` | Proxy 的 `get`/`set` 陷阱 | 拦截配置（`Intercept` / `InterceptOf`） |
 | `loader/src/resolve.ts`（ESM 解析） | Go 无模块系统 | `NewLoader` 的解析器函数，外加 `Loader.Builtins` 处理 `cordis:<名字>` |
 | `packages/hmr`（模块热替换） | 没有可重读的模块注册表 | 热重载即 `Fiber.Update`；换定义即 `Registry.Delete` + 重新注册 |
@@ -108,20 +108,20 @@ flowchart TD
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `cordis.go` | 105 | 包文档、`FiberState`、错误值集合、`Plugin` 定义 |
+| `cordis.go` | 114 | 包文档、`FiberState`、错误值集合、`Component` 定义 |
 | `app.go` | 225 | `App` 宿主、单 goroutine `scheduler`、`Wait` / `Close` |
-| `context.go` | 339 | 统一上下文、`Isolate` / `Intercept` 派生、`Get` / `Provide` 门面 |
-| `fiber.go` | 676 | Fiber 状态机、`epoch` 惯性追逐、效果与 LIFO 撤销、效果自省、局部更新钩子、配置热更新 |
+| `context.go` | 384 | 统一上下文、`Isolate` / `Intercept` 派生、`Get` / `Provide` 门面 |
+| `fiber.go` | 718 | Fiber 状态机、`epoch` 惯性追逐、效果与 LIFO 撤销、效果自省、局部更新钩子、配置热更新 |
 | `reflect.go` | 294 | 协效应存储、域键解析、依赖倒排索引与变更通知（dependant-first） |
-| `registry.go` | 283 | `Plugin → Runtime` 映射、`Plugin` / `PluginInject` / `Inject` 实例化入口与遍历 API |
+| `registry.go` | 388 | `Component → Runtime` 映射、`Use` / `UseInject` / `Inject` 实例化入口与遍历 API |
 | `logger.go` | 369 | 日志级别、命名日志器、出口与有界消息缓冲 |
 | `events.go` | 384 | 事件总线（`Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall`）与监听器路由 |
 | `disposable.go` | 92 | 两阶段撤销步骤 `disposeStep` 与保序 `disposableList` |
-| `loader.go` | 975 | 声明式配置层：`EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
-| `example/main.go` | 404 | 端到端示例：热重载 / 降级 / 隔离域 / 全树快照 / 日志 / 洋葱链 / 定时器 / 配置插值 / 效果自省 / 事件分发边界 |
-| `cordis_test.go` | 2769 | 核心运行时测试（52 项 + 1 基准） |
+| `loader.go` | 1131 | 声明式配置层：`EntryOptions` / `Entry` / `EntryGroup` / `EntryTree` / `Loader` |
+| `example/main.go` | 457 | 端到端示例：热重载 / 降级 / 隔离域 / 全树快照 / 日志 / 洋葱链 / 定时器 / 配置插值 / 效果自省 / 事件分发边界 / std 命名空间 / 原地 Replace / 局部 Patch |
+| `cordis_test.go` | 3040 | 核心运行时测试（58 项 + 1 基准） |
 | `alignment_suite_test.go` | 201 | 移植的官方用例：并发更新、嵌套插件、提交读写规则（3 项） |
-| `loader_test.go` | 887 | 声明式配置层测试（17 项 + 1 基准） |
+| `loader_test.go` | 1010 | 声明式配置层测试（21 项 + 1 基准） |
 | `loader_events_test.go` | 428 | loader 事件面、全树快照、内置插件、日志、嵌套域（7 项） |
 | `loader_config_test.go` | 127 | 配置插值与回写的 `Simplify` 钩子（2 项） |
 | `logger_test.go` | 252 | 日志命名、级别过滤、出口与环形缓冲（5 项） |
@@ -138,7 +138,7 @@ flowchart TD
 git clone https://github.com/corecraft-io/cordis.git
 cd cordis
 
-go test ./...          # 98 项测试
+go test ./...          # 108 项测试
 go test -race ./...    # 竞态检测
 go vet ./...
 go run ./example       # 端到端示例，打印各入口状态
@@ -181,7 +181,7 @@ use (
 app := cordis.New()
 defer app.Close()
 
-db := &cordis.Plugin{
+db := &cordis.Component{
     Name: "database",
     Apply: func(ctx *cordis.Context, config any) error {
         dsn := config.(string)
@@ -196,7 +196,7 @@ db := &cordis.Plugin{
 }
 
 app.Do(func(ctx *cordis.Context) {
-    ctx.Plugin(db, "postgres://prod")
+    ctx.Use(db, "postgres://prod")
 })
 ```
 
@@ -214,7 +214,7 @@ app.Do(func(ctx *cordis.Context) {
 ### 5.3 服务与反应式依赖
 
 ```go
-cache := &cordis.Plugin{
+cache := &cordis.Component{
     Name:   "cache",
     Inject: map[string]any{"database": nil}, // 协效应：必需依赖
     Apply: func(ctx *cordis.Context, _ any) error {
@@ -298,7 +298,7 @@ ctx.Intercept("database", myConfig)   // 供提供者读取的拦截配置
 ### 5.7 声明式配置层
 
 ```go
-loader := cordis.NewLoader(app, func(name string) (*cordis.Plugin, error) {
+loader := cordis.NewLoader(app, func(name string) (*cordis.Component, error) {
     return plugins[name], nil
 })
 
@@ -325,7 +325,7 @@ loader.Load([]cordis.EntryOptions{
 | `Loader.SetLogs(true)` | 以 `loader` 日志器记录 `apply` / `reload` / `unload` |
 | `Loader.NotifyConfigUpdate()` | 配置落盘后分发 `loader/config-update` |
 | 配置插值 | 入口配置里的 `${env:NAME}` 在交给插件前展开（分组配置即子入口列表，不参与）；其余表达式形态交给嵌入方 |
-| `Plugin.Simplify` | 回写入口配置前把运行期配置规范化为可持久化形态（对应官方 `Config.simplify`） |
+| `Component.Simplify` | 回写入口配置前把运行期配置规范化为可持久化形态（对应官方 `Config.simplify`） |
 | `Entry.Evaluate(expr)` | 求一个配置表达式的值（对应官方 `entry.evaluate`） |
 
 配置变更的分派规则（`Entry.update`）：
@@ -424,7 +424,7 @@ stateDiagram-v2
 | `Emit` / `Serial` / `Bail` / `Parallel` / `Waterfall` | 五种分发模式 |
 | `Get` / `Set` | 服务解析与更新，两者都可经 `internal/get` / `internal/set` 拦截 |
 | `Isolate(name, realm)` / `Intercept(name, cfg)` / `InterceptOf(name)` | 空间维声明 |
-| `Plugin(p, config)` / `Inject(deps, apply)` | 实例化组件 / 声明动态依赖 |
+| `Use(comp, config)` / `Inject(deps, apply)` | 实例化组件 / 声明动态依赖 |
 | `App()` / `Fiber()` / `Root()` / `Entry()` | 上下文导航 |
 
 ### `Registry` 的错误契约
@@ -449,7 +449,7 @@ stateDiagram-v2
 
 ### 错误值
 
-`ErrInactiveEffect` · `ErrServiceDuplicate` · `ErrServiceNotFound` · `ErrServiceNotSet` · `ErrInvalidPlugin` · `ErrEntryNotFound` · `ErrDuplicateNext`
+`ErrInactiveEffect` · `ErrServiceDuplicate` · `ErrServiceNotFound` · `ErrServiceNotSet` · `ErrInvalidComponent` · `ErrEntryNotFound` · `ErrDuplicateNext`
 
 ---
 
@@ -477,11 +477,13 @@ stateDiagram-v2
 
 ## 10. 测试覆盖
 
-`go test ./...` → **98 项全部通过**；`go test -race ./...` 无竞态报告；另有 5 个基准（`-bench .`）。
+上游跟进（基线 `f8ea3cd` → `7e04ed8`，2026-11-28）：`registry.replace()` → `Registry.Replace`、`Entry.update` 的部分 options → `EntryTree.Patch` / `Loader.Patch`、`ctx.std` → `ctx.Std()` / `std:<name>`、每次重载重新解析配置（`internal/config`）、空字符串 isolate 标签、入口选项校验与跨组配置写回均已对齐。`Plugin` / `ctx.Plugin` / `PluginInject` 保留为 deprecated 别名，优先使用 `Component` / `ctx.Use` / `UseInject`。
+
+`go test ./...` → **108 项全部通过**；`go test -race ./...` 无竞态报告；另有 5 个基准（`-bench .`）。
 
 CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低版本）与 **stable** 两档上执行：`gofmt -l` 零差异、`go vet`、`go build`、`go test -race`、基准运行、`go run ./example` 冒烟。
 
-**核心运行时（`cordis_test.go`，52 项）**
+**核心运行时（`cordis_test.go`，58 项）**
 
 | 测试 | 覆盖点 |
 | --- | --- |
@@ -519,7 +521,7 @@ CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低�
 | `TestFiberRestart` | `Restart()` 重载但不换配置，且救不回 failed 的实例 |
 | `TestContextIsAndInjectList` | `Is()`（含 nil 指针情形）与 inject 的数组形式 |
 | `TestUpdateWhileDependencyReloads` | 提供者与依赖者同时更新，收敛到最终组合、不出现中间态 |
-| `TestNestedPluginSnapshot` | Apply 里实例化的子插件自成 Runtime 与 `ctx.plugin()` 效果，并随父级联注销 |
+| `TestNestedPluginSnapshot` | Apply 里实例化的子插件自成 Runtime 与 `ctx.Use()` 效果，并随父级联注销 |
 | `TestDispatchSkipsRemovedAndDefersAdded` | 四种分发模式都跳过分发途中注销的监听器，并推迟分发途中新增的监听器 |
 | `TestWaterfallSkipsRemovedAndDefersAdded` | waterfall 跳过已注销钩子但继续走链；新增钩子下一次分发才生效 |
 | `TestOnceFiresOnceAcrossRecursiveDispatch` | 递归分发下 `Once` 只触发一次 |
@@ -536,8 +538,14 @@ CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低�
 | `TestUpdateReportsReloadFailureAsynchronously` | 钉住有意差异：重载失败**不**同步回报，校验失败同步回报 |
 | `TestEffectIterPanicReclaimsYielded` | `iter` 中途 panic 时已 yield 的部分按 LIFO 回收，且 panic 继续上抛 |
 | `TestFailedFiberDoesNotReenterOnDependencyRefresh` | 失败的 fiber 在依赖反复上下线中保持冻结，只有 `Update` 能恢复 |
+| `TestInjectMetadataYieldsToIntercept` | inject 元数据是最低优先级拦截层，显式 `Intercept` 覆盖它 |
+| `TestConfigResolvedOnEveryReload` | 每次重载（含依赖驱动）都重新跑 `Validate` |
+| `TestInternalConfigInterception` | `internal/config` 可在 `Apply` 前改写解析后的配置 |
+| `TestRegistryReplaceKeepsFiberIdentity` | `Registry.Replace` 原地换组件，uid 与效果位置不变 |
+| `TestInternalUpdatePrependOrder` | prepend 的局部更新钩子排在最前，后注册的更靠前（d, b, a, c） |
+| `TestStdNamespaceAndDeprecatedAliases` | `ctx.Std()` / `std:<name>` 查找，以及 deprecated 的 `Plugin` / `ctx.Plugin` 别名 |
 
-**声明式配置层（`loader_test.go` 17 项 + `loader_events_test.go` 7 项）**
+**声明式配置层（`loader_test.go` 21 项 + `loader_events_test.go` 7 项）**
 
 | 测试 | 覆盖点 |
 | --- | --- |
@@ -560,6 +568,11 @@ CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低�
 | `TestLoaderChangeProviderOrInjector` | 换提供者或依赖者所在域都会重建并按新域重新解析 |
 | `TestLoaderConfigInterpolation` | 入口配置里的 `${env:NAME}` 展开（分组配置除外）与 `Entry.Evaluate` |
 | `TestPluginSimplify` | 回写钩子先把运行期配置规范化再落回入口 |
+| `TestLoaderOptionsValidation` | 含 `:` 的 ID 与非 bool/string 的隔离标签被拒绝 |
+| `TestLoaderEmptyIsolateLabel` | 空字符串是独立共享域标签，不等同于默认域 |
+| `TestLoaderTransferSurvivesReload` | 跨组移动写回配置源，再次 `Load` 不回滚 |
+| `TestLoaderPatchKeepsOtherFields` | `EntryPatch` 只改给出的字段 |
+
 | `TestCommitReportsOnlyWrites` | 只读不提交；跨组移动报告 `From` 与 `Group` |
 | `TestServiceInjectLeavesNoStaleState`（白盒） | 反复上下线后 `deps` 不留陈旧实现、倒排索引不增长 |
 

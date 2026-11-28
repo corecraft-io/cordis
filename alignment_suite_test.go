@@ -19,7 +19,7 @@ func TestUpdateWhileDependencyReloads(t *testing.T) {
 	defer h.app.Close()
 
 	var applied [][2]any
-	provider := &cordis.Plugin{
+	provider := &cordis.Component{
 		Name: "provider",
 		Apply: func(ctx *cordis.Context, config any) error {
 			cfg := config.(map[string]any)
@@ -27,7 +27,7 @@ func TestUpdateWhileDependencyReloads(t *testing.T) {
 			return err
 		},
 	}
-	consumer := &cordis.Plugin{
+	consumer := &cordis.Component{
 		Name:   "consumer",
 		Inject: map[string]any{"provider": nil},
 		Apply: func(ctx *cordis.Context, config any) error {
@@ -80,7 +80,7 @@ func TestNestedPluginSnapshot(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
 
-	child := &cordis.Plugin{
+	child := &cordis.Component{
 		Name: "child",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			_, err := ctx.Effect("child-effect", func() (cordis.Dispose, error) {
@@ -90,7 +90,7 @@ func TestNestedPluginSnapshot(t *testing.T) {
 		},
 	}
 	var nested *cordis.Fiber
-	parent := &cordis.Plugin{
+	parent := &cordis.Component{
 		Name: "parent",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			if _, err := ctx.Effect("parent-effect", func() (cordis.Dispose, error) {
@@ -156,7 +156,7 @@ func TestCommitReportsOnlyWrites(t *testing.T) {
 	h := newLoaderHarness(t)
 	defer h.close()
 
-	h.plugins["leaf"] = &cordis.Plugin{
+	h.plugins["leaf"] = &cordis.Component{
 		Name:  "leaf",
 		Apply: func(*cordis.Context, any) error { return nil },
 	}

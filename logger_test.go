@@ -52,7 +52,7 @@ func TestLoggerNameResolution(t *testing.T) {
 	h.app.Logger().Capture(rec.record)
 
 	var inPlugin []string
-	p := &cordis.Plugin{
+	p := &cordis.Component{
 		Name: "database",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			inPlugin = append(inPlugin,
@@ -100,7 +100,7 @@ func TestLoggerLevelFiltering(t *testing.T) {
 		t.Fatal("exporter registration returned nil")
 	}
 
-	quiet := &cordis.Plugin{
+	quiet := &cordis.Component{
 		Name: "quiet",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			ctx.Logger().Debug("d") // 低于默认阈值（info）
@@ -136,7 +136,7 @@ func TestLoggerLevelFiltering(t *testing.T) {
 		Levels: map[string]cordis.LogLevel{"loud": cordis.LevelError},
 		Export: byName.record,
 	})
-	loud := &cordis.Plugin{
+	loud := &cordis.Component{
 		Name: "loud",
 		Apply: func(ctx *cordis.Context, _ any) error {
 			ctx.Logger().Info("i")
