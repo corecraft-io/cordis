@@ -198,7 +198,11 @@ func (r *Registry) UseInject(ctx *Context, p *Component, config any, inject map[
 	d, err := ctx.fiber.effectStep("ctx.plugin()", func() (disposeStep, error) {
 		remove := rt.add(f)
 		f.unregister = remove
-		cfg, err := f.resolve()
+		// 上游 b93a443：注册事件在注册表成员变更之后、状态迁移之前发出。
+		// 旧名 internal/plugin 继续双发，供既有监听器平滑迁移。
+		f.ctx.Emit("internal/fiber", f)
+		f.ctx.Emit("internal/plugin", f)
+		cfg, err := f.resolveRegistration()
 		if err != nil {
 			r.ctx.app.logger.Error("plugin %s config error: %v", p.Name, err)
 			cfgErr = err
@@ -217,14 +221,19 @@ func (r *Registry) UseInject(ctx *Context, p *Component, config any, inject map[
 				}
 				f.localUpdates = nil     // 局部更新钩子随实例终结
 				r.ctx.reflect.untrack(f) // 依赖倒排索引随实例注销
-				f.ctx.Emit("internal/plugin", f)
-				active := f.runtime // Replace 后可能是新 Runtime
+				active := f.runtime      // Replace 后可能是新 Runtime
 				if active != nil && f.unregister != nil {
 					f.unregister()
+					// 事件须晚于成员摘除、早于 Runtime 从注册表移除：
+					// loader 借此区分「自卸载」与「组件定义整体注销」。
+					f.ctx.Emit("internal/fiber", f)
+					f.ctx.Emit("internal/plugin", f)
 					if len(active.fibers) == 0 && r.runtimes[active.plugin] == active {
 						r.deleteRuntime(active.plugin)
 					}
 				}
+				// 上游 3cb6fb5：失败在 dispose 时被清除。
+				f.err = nil
 				f.setEpoch(inactiveEpoch)
 				if f.store == nil && f.pending == nil {
 					f.setState(StateDisposed)

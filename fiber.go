@@ -83,6 +83,7 @@ type Fiber struct {
 	ep          epoch
 	loadedEpoch epoch  // 当前已加载实例对应的目标视图
 	forceReload bool   // Update 触发的强制卸载-重载
+	updating    bool   // Update 链执行中：对外呈现 StateUpdating
 	revision    uint64 // 每次 restart / replace 递增（对应官方 epoch 的 revision）
 	state       FiberState
 	disposed    bool
@@ -129,7 +130,6 @@ func newFiber(parent *Context, config any, inject map[string]any, rt *Runtime) *
 		f.meta[name] = cfg
 	}
 	f.ctx = parent.extend(f, nil, nil)
-	app.root.events.Emit(f.ctx, "internal/plugin", f)
 	for name := range inject {
 		f.checkImpl(name)
 	}
@@ -140,8 +140,67 @@ func newFiber(parent *Context, config any, inject map[string]any, rt *Runtime) *
 	return f
 }
 
-// State 返回当前生命周期状态。
-func (f *Fiber) State() FiberState { return f.state }
+// State 返回当前生命周期状态。Update 链执行期间，ACTIVE 对外呈现
+// 为 StateUpdating（对应官方 FiberState.UPDATING），服务仍然可见。
+func (f *Fiber) State() FiberState {
+	if f.updating && f.state == StateActive {
+		return StateUpdating
+	}
+	return f.state
+}
+
+// IsRunning 报告实例是否处于运行态（loading / active / updating）。
+func (f *Fiber) IsRunning() bool {
+	if f.disposed || f.uid == 0 {
+		return false
+	}
+	switch f.State() {
+	case StateLoading, StateActive, StateUpdating:
+		return true
+	}
+	return false
+}
+
+// IsReady 报告实例是否正在提供服务（active / updating）。
+func (f *Fiber) IsReady() bool {
+	s := f.State()
+	return s == StateActive || s == StateUpdating
+}
+
+// AssertRunning 在非运行态返回 ErrInactiveEffect，供 Effect / On /
+// Use 等注册入口复用（对应官方 fiber.assertRunning()）。
+func (f *Fiber) AssertRunning() error {
+	if !f.IsRunning() {
+		return fmt.Errorf("%w (fiber %s, %s)", ErrInactiveEffect, f.name(), f.State())
+	}
+	return nil
+}
+
+// Settled 返回稳定态快照；加载、卸载与更新转换期间 ok=false。
+// 对应官方 `fiber.settled`：ACTIVE 给出已解析配置，FAILED 给出错误，
+// PENDING 列出当前缺失的必选依赖，DISPOSED 不再带附加信息。
+func (f *Fiber) Settled() (Settled, bool) {
+	s := f.State()
+	switch s {
+	case StateActive:
+		return Settled{State: s, Value: f.config}, true
+	case StateFailed:
+		return Settled{State: s, Err: f.err}, true
+	case StatePending:
+		missing := make([]string, 0, len(f.inject))
+		for name := range f.inject {
+			if _, ok := f.deps[name]; !ok {
+				missing = append(missing, name)
+			}
+		}
+		sort.Strings(missing)
+		return Settled{State: s, Missing: missing}, true
+	case StateDisposed:
+		return Settled{State: s}, true
+	default:
+		return Settled{}, false
+	}
+}
 
 // Err 返回组件执行失败的原因（未失败为 nil）。
 func (f *Fiber) Err() error { return f.err }
@@ -300,13 +359,40 @@ func (f *Fiber) doLoad() {
 	}
 }
 
+// evalConfig 在实例上下文中求值声明的原始配置，对应官方 use() 的
+// config(config, resolve) 选项。它在 Validate 之前执行，且每次加载与
+// 重载都会重跑——因此可安全读取本实例已解析的依赖与 spec 服务。
+func (f *Fiber) evalConfig(raw any) (any, error) {
+	if f.runtime != nil && f.runtime.plugin.Config != nil {
+		return f.runtime.plugin.Config(f.ctx, raw)
+	}
+	return raw, nil
+}
+
 // resolve 按本次加载重新解析配置：先走 internal/config 链，链尾
-// 才调用 Component.Validate。上游 #134 起每次 reload 都重新解析，
-// 因此依赖变化触发的重载也会再次校验，并可被 internal/config 拦截。
-func (f *Fiber) resolve() (any, error) {
+// 依次执行 Component.Config 与 Component.Validate。上游 #134 起每次
+// reload 都重新解析，因此依赖变化触发的重载也会再次求值/校验，
+// 并可被 internal/config 拦截。
+func (f *Fiber) resolve() (any, error) { return f.resolveWith(true) }
+
+// resolveRegistration 仅用于注册期的错误契约：此时依赖尚未加载，
+// Component.Config（可能读取已解析的依赖）不能运行，但 internal/config
+// 与 Validate 仍需执行，以便尽早报出结构性配置错误。
+func (f *Fiber) resolveRegistration() (any, error) { return f.resolveWith(false) }
+
+func (f *Fiber) resolveWith(evaluate bool) (any, error) {
 	var resolveErr error
 	cfg := f.ctx.Waterfall("internal/config", func() any {
-		resolved, err := resolveConfig(f.runtime.plugin, f.rawConfig)
+		raw := f.rawConfig
+		if evaluate {
+			var err error
+			raw, err = f.evalConfig(raw)
+			if err != nil {
+				resolveErr = err
+				return nil
+			}
+		}
+		resolved, err := resolveConfig(f.runtime.plugin, raw)
 		if err != nil {
 			resolveErr = err
 			return nil
@@ -676,12 +762,18 @@ func (f *Fiber) Update(config any, noSave ...bool) error {
 	if err := f.assertActive(); err != nil {
 		return err
 	}
-	cfg, err := resolveConfig(f.runtime.plugin, config)
+	cfg, err := f.evalConfig(config)
+	if err != nil {
+		return err
+	}
+	cfg, err = resolveConfig(f.runtime.plugin, cfg)
 	if err != nil {
 		return err
 	}
 	skip := len(noSave) > 0 && noSave[0]
 	var hookErr error
+	f.updating = true
+	defer func() { f.updating = false }()
 	func() {
 		defer func() {
 			r := recover()

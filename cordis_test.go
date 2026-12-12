@@ -2810,6 +2810,41 @@ func TestConfigResolvedOnEveryReload(t *testing.T) {
 	}
 }
 
+// Component.Config 只在加载/重载时运行：注册期仍按原有错误契约返回
+// 成功，求值失败由实例承载为 FAILED，而不是结构性错误。
+func TestComponentConfigErrorFailsLoad(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		var applied bool
+		f, perr = ctx.Use(&cordis.Component{
+			Name: "cfg-error",
+			Config: func(*cordis.Context, any) (any, error) {
+				return nil, errors.New("bad expression")
+			},
+			Apply: func(*cordis.Context, any) error {
+				applied = true
+				return nil
+			},
+		}, "x")
+		if applied {
+			t.Errorf("Apply must not run when Config fails")
+		}
+	})
+	if perr != nil {
+		t.Fatalf("registration should succeed: %v", perr)
+	}
+	if f == nil || f.State() != cordis.StateFailed {
+		t.Fatalf("fiber should be failed: %v", f)
+	}
+	if f.Err() == nil || !strings.Contains(f.Err().Error(), "bad expression") {
+		t.Fatalf("failure reason: %v", f.Err())
+	}
+}
+
 func TestInternalConfigInterception(t *testing.T) {
 	h := newHarness(t)
 	defer h.app.Close()
@@ -2992,6 +3027,202 @@ func TestStdNamespaceAndDeprecatedAliases(t *testing.T) {
 	}
 	if f.State() != cordis.StateActive {
 		t.Fatalf("deprecated alias instantiated %s", f.State())
+	}
+}
+
+// 上游 #396/#397：emit 先跑完所有监听器，再把同步失败聚合返回。
+func TestEmitErrAggregatesListenerPanics(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var err error
+	var called int
+	h.run(func(ctx *cordis.Context) {
+		for _, fn := range []cordis.Listener{
+			func(*cordis.Context, ...any) any { panic("boom-a") },
+			func(*cordis.Context, ...any) any { called++; return nil },
+			func(*cordis.Context, ...any) any { panic("boom-b") },
+		} {
+			if _, e := ctx.On("custom/emit-err", fn); e != nil {
+				err = e
+				return
+			}
+		}
+		err = ctx.EmitErr("custom/emit-err")
+	})
+	if err == nil {
+		t.Fatal("expected aggregated error")
+	}
+	if !strings.Contains(err.Error(), "boom-a") || !strings.Contains(err.Error(), "boom-b") {
+		t.Fatalf("aggregated error: %v", err)
+	}
+	if called != 1 {
+		t.Fatalf("later listener called %d times, want 1", called)
+	}
+}
+
+// 上游 b93a443：internal/fiber 在注册表成员变更之后、状态迁移之前发出。
+func TestInternalFiberEventTiming(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var seq []string
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.On("internal/fiber", func(_ *cordis.Context, args ...any) any {
+			target, _ := args[0].(*cordis.Fiber)
+			seq = append(seq, fmt.Sprintf("fiber/%d", target.UID()))
+			return nil
+		}); err != nil {
+			perr = err
+			return
+		}
+		if _, err := ctx.On("internal/status", func(_ *cordis.Context, args ...any) any {
+			from, _ := args[1].(cordis.FiberState)
+			seq = append(seq, "status/"+from.String())
+			return nil
+		}); err != nil {
+			perr = err
+			return
+		}
+		f, perr = ctx.Use(&cordis.Component{
+			Name:  "timing",
+			Apply: func(*cordis.Context, any) error { return nil },
+		}, nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if len(seq) == 0 || !strings.HasPrefix(seq[0], "fiber/") {
+		t.Fatalf("event order: %v", seq)
+	}
+	if seq[0] == "fiber/0" {
+		t.Fatalf("registration event must carry a live uid: %v", seq)
+	}
+
+	seq = nil
+	h.run(func(ctx *cordis.Context) { f.Dispose() })
+	if len(seq) == 0 || seq[0] != "fiber/0" {
+		t.Fatalf("dispose event order: %v", seq)
+	}
+}
+
+// 上游 3cb6fb5：failed fiber 注销后不再暴露旧失败。
+func TestFailedFiberDisposeClearsError(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Use(&cordis.Component{
+			Name:  "boom",
+			Apply: func(*cordis.Context, any) error { return errors.New("boom") },
+		}, nil)
+	})
+	if perr != nil || f.State() != cordis.StateFailed || f.Err() == nil {
+		t.Fatalf("state=%v err=%v perr=%v", f.State(), f.Err(), perr)
+	}
+	h.run(func(ctx *cordis.Context) { f.Dispose() })
+	if f.State() != cordis.StateDisposed {
+		t.Fatalf("state: %v", f.State())
+	}
+	if f.Err() != nil {
+		t.Fatalf("error retained after dispose: %v", f.Err())
+	}
+}
+
+// 上游 86a1b2b：isRunning / isReady / assertRunning 的运行态守卫。
+func TestFiberRunningAndReadyGuards(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var f *cordis.Fiber
+	var perr error
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Use(&cordis.Component{
+			Name:   "guards",
+			Inject: map[string]any{"missing": nil},
+			Apply:  func(*cordis.Context, any) error { return nil },
+		}, nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if f.IsRunning() || f.IsReady() || f.AssertRunning() == nil {
+		t.Fatalf("pending fiber must not be running/ready")
+	}
+
+	h.run(func(ctx *cordis.Context) {
+		if _, err := ctx.Provide("missing", "ok", nil); err != nil {
+			perr = err
+		}
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if !f.IsRunning() || !f.IsReady() || f.AssertRunning() != nil {
+		t.Fatalf("active fiber must be running/ready: %v", f.State())
+	}
+
+	var duringUpdate string
+	h.run(func(ctx *cordis.Context) {
+		stop := f.OnUpdate(func(cfg any, noSave bool) bool {
+			duringUpdate = f.State().String()
+			return true
+		})
+		defer stop()
+		if err := f.Update(map[string]any{"n": 1}); err != nil {
+			perr = err
+		}
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if duringUpdate != "updating" {
+		t.Fatalf("state during update: %q", duringUpdate)
+	}
+}
+
+// 上游 #443：settled 是稳定态的一次性快照，转换期间不可用。
+func TestFiberSettledSnapshot(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var f *cordis.Fiber
+	var perr error
+	config := map[string]any{"n": 1}
+	h.run(func(ctx *cordis.Context) {
+		f, perr = ctx.Use(&cordis.Component{
+			Name:   "settled",
+			Inject: map[string]any{"missing": nil},
+			Apply:  func(*cordis.Context, any) error { return nil },
+		}, config)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	got, ok := f.Settled()
+	if !ok || got.State != cordis.StatePending || fmt.Sprint(got.Missing) != "[missing]" {
+		t.Fatalf("pending snapshot: %+v, %v", got, ok)
+	}
+
+	h.run(func(ctx *cordis.Context) {
+		_, perr = ctx.Provide("missing", "ok", nil)
+	})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	got, ok = f.Settled()
+	if !ok || got.State != cordis.StateActive || !reflect.DeepEqual(got.Value, config) {
+		t.Fatalf("active snapshot: %+v, %v", got, ok)
+	}
+
+	h.run(func(*cordis.Context) { f.Dispose() })
+	got, ok = f.Settled()
+	if !ok || got.State != cordis.StateDisposed {
+		t.Fatalf("disposed snapshot: %+v, %v", got, ok)
 	}
 }
 

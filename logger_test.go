@@ -235,6 +235,60 @@ func TestLoggerBufferIsBoundedAndChronological(t *testing.T) {
 	}
 }
 
+// 上游 logger 失败隔离：单个出口 panic 不影响其它出口，连续失败
+// 只上报一次，中间有成功投递才重新上报。
+func TestLoggerExporterFailureIsolation(t *testing.T) {
+	h := newHarness(t)
+	defer h.app.Close()
+
+	var good int
+	levels := map[string]cordis.LogLevel{"": cordis.LevelWarn}
+	stopBad := h.app.Logger().Exporter(&cordis.Exporter{
+		Levels: levels,
+		Export: func(cordis.LogMessage) { panic("bad exporter") },
+	})
+	defer stopBad()
+	stopGood := h.app.Logger().Exporter(&cordis.Exporter{
+		Levels: levels,
+		Export: func(m cordis.LogMessage) {
+			// 失败上报也会派发给所有出口；只统计业务消息。
+			if strings.Contains(m.Text, "first") || strings.Contains(m.Text, "second") {
+				good++
+			}
+		},
+	})
+	defer stopGood()
+
+	h.run(func(ctx *cordis.Context) { ctx.Logger().Warn("first") })
+	if good != 1 {
+		t.Fatalf("healthy exporter calls: %d", good)
+	}
+	var reported int
+	for _, m := range h.app.Logger().Messages() {
+		if strings.Contains(m.Text, "exporter failure") {
+			reported++
+		}
+	}
+	if reported != 1 {
+		t.Fatalf("failure reports: %d, want 1", reported)
+	}
+
+	// 连续失败：不重复上报。
+	h.run(func(ctx *cordis.Context) { ctx.Logger().Warn("second") })
+	if good != 2 {
+		t.Fatalf("healthy exporter calls: %d", good)
+	}
+	reported = 0
+	for _, m := range h.app.Logger().Messages() {
+		if strings.Contains(m.Text, "exporter failure") {
+			reported++
+		}
+	}
+	if reported != 1 {
+		t.Fatalf("consecutive failure reported %d times, want 1", reported)
+	}
+}
+
 // TestLoggerSilence 静音默认出口后不再有 stderr 输出，但缓冲照旧记录。
 func TestLoggerSilence(t *testing.T) {
 	h := newHarness(t)

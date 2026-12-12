@@ -84,6 +84,10 @@ func (c *Context) ProvideStd(name string, value any, check func() bool) (Dispose
 // Entry 返回本链所属的声明式入口（无 loader 层时为 nil）。
 func (c *Context) Entry() *Entry { return c.entry }
 
+// Spec 返回离本上下文最近的声明式入口，对应官方 ctx.spec 属性。
+// Go 侧无 Proxy，统一用显式方法；它与 Entry() 是同一个对象。
+func (c *Context) Spec() *Entry { return c.entry }
+
 // Logger 返回绑定本上下文的日志器：名字取显式参数 > 拦截配置
 // （`ctx.Intercept("logger", …)`）> 所属插件名，级别阈值同样可由拦截
 // 配置覆盖（缺省 LevelInfo）。输出的消息带上发起实例的名字与实例号，
@@ -252,6 +256,10 @@ type ServiceLookup struct {
 // 撤销窗口内的旁观 fiber 会读到已被摘除的实现。命中自身提供的服务
 // 则放行（提供者自身的 LIFO 撤销仍需访问自己的服务）。
 //
+// "spec" 是 loader 层的虚拟服务（对应官方 ctx.spec）：由上下文链携带，
+// 不经 Reflect 注册，因此没有注册/卸载的时序窗口。显式 Provided 的同名
+// 服务优先；这里只在沿链找不到实现时回退到最近的入口。
+//
 // 找不到时返回 (nil, false)，不区分「未注册」与「注册者未激活」——
 // 两者对依赖者而言都意味着依赖未满足。
 func (c *Context) lookup(name string) (any, bool) {
@@ -266,6 +274,9 @@ func (c *Context) lookup(name string) (any, bool) {
 				// 同名服务注册在其他域，或提供者正在卸载：
 				// 本域视作不存在，继续沿链查找。
 			}
+		}
+		if name == "spec" && c.entry != nil {
+			return c.entry, true
 		}
 		if _, injected := f.inject[name]; injected {
 			return nil, false
@@ -313,6 +324,11 @@ func (c *Context) Once(name string, listener Listener, opts ...ListenOptions) (D
 // Emit 同步分发事件。
 func (c *Context) Emit(name string, args ...any) {
 	c.app.root.events.Emit(c, name, args...)
+}
+
+// EmitErr 分发事件并返回监听器 panic 的聚合错误（见 Events.EmitErr）。
+func (c *Context) EmitErr(name string, args ...any) error {
+	return c.app.root.events.EmitErr(c, name, args...)
 }
 
 // Serial 串行分发；首个非 nil 的返回值终止分发（见 Events.Serial）。

@@ -224,6 +224,32 @@ func (e *Entry) Fiber() *Fiber { return e.fiber }
 // 或已禁用并注销时为 nil。
 func (e *Entry) Context() *Context { return e.ctx }
 
+// State 返回入口实例的生命周期状态。上游 `spec.state` 是可选值，
+// Go 侧用 (state, ok) 表达：禁用、尚未加载或已注销时 ok=false。
+// 分组入口自身不承载业务，ok=false。
+func (e *Entry) State() (FiberState, bool) {
+	if e.fiber == nil || e.fiber.UID() == 0 || e.options.Group {
+		return StateDisposed, false
+	}
+	return e.fiber.State(), true
+}
+
+// Path 返回从最外层入口到本入口的祖先链（含自身）。
+// 对应官方 `spec.path()`：用于定位嵌套声明；Go 的嵌套由分组入口
+// 表达，因此这里沿分组父链回溯，不穿过不含入口的普通 Fiber 层。
+func (e *Entry) Path() []*Entry {
+	var out []*Entry
+	for cur := e; cur != nil; {
+		out = append([]*Entry{cur}, out...)
+		g := cur.parent
+		if g == nil || g.parentEntry == nil {
+			break
+		}
+		cur = g.parentEntry
+	}
+	return out
+}
+
 // Subgroup 返回分组入口的子组（非分组为 nil）。
 func (e *Entry) Subgroup() *EntryGroup { return e.subgroup }
 

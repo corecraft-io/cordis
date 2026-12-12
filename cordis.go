@@ -48,6 +48,9 @@ const (
 	StateDisposed
 	// StateUnloading 正在按 LIFO 逆序回收效果。
 	StateUnloading
+	// StateUpdating 正在处理一次配置更新（Fiber 仍在提供服务）。
+	// 对应官方 FiberState.UPDATING；由 State() 计算返回，不参与状态机推导。
+	StateUpdating
 )
 
 func (s FiberState) String() string {
@@ -64,6 +67,8 @@ func (s FiberState) String() string {
 		return "disposed"
 	case StateUnloading:
 		return "unloading"
+	case StateUpdating:
+		return "updating"
 	}
 	return "unknown"
 }
@@ -106,9 +111,24 @@ type Component struct {
 	// 配置时先过它（对应官方 Config.simplify）：例如把已展开的结构体
 	// 折叠回原始字段，避免持久化出不认识的中间形态。
 	Simplify func(config any) any
-	Apply    func(ctx *Context, config any) error
+	// Config 在每次加载/重载时于实例上下文中求值配置，执行于 Validate
+	// 之前。对应官方 use() 的 config(config, resolve) 选项：可在此展开
+	// 表达式、读取已解析的依赖或 spec 服务。返回 error 时本次加载失败，
+	// 错误经 Fiber.Err() 暴露。
+	Config func(ctx *Context, config any) (any, error)
+	Apply  func(ctx *Context, config any) error
 }
 
 // Plugin 是 Component 的旧名。
 // Deprecated: use Component.
 type Plugin = Component
+
+// Settled 是实例处于稳定态时的一次性快照（对应官方 fiber.settled）。
+// Go 的 Component.Apply 不返回实例对象，因此 Value 取已解析的配置；
+// 其余字段与上游一一对应。
+type Settled struct {
+	State   FiberState
+	Value   any
+	Err     error
+	Missing []string
+}

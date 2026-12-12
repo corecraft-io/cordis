@@ -110,11 +110,28 @@ func main() {
 		},
 	}
 
+	// probe 展示上游 SpecRuntime 的 Go 表达：Config 在实例上下文中
+	// 求值（可见已解析的依赖与 spec 服务），先于 Validate / Apply。
+	probe := &cordis.Component{
+		Name: "probe",
+		Config: func(ctx *cordis.Context, config any) (any, error) {
+			e := ctx.Spec()
+			return fmt.Sprintf("%s:%v", e.Options().ID, config), nil
+		},
+		Apply: func(ctx *cordis.Context, config any) error {
+			v, _ := ctx.Get("spec")
+			e, _ := v.(*cordis.Entry)
+			fmt.Printf("[probe] config=%v spec=%s\n", config, e.Options().ID)
+			return nil
+		},
+	}
+
 	plugins := map[string]*cordis.Component{
 		"database": database,
 		"cache":    cache,
 		"web":      web,
 		"ticker":   ticker,
+		"probe":    probe,
 	}
 
 	loader := cordis.NewLoader(app, func(name string) (*cordis.Component, error) {
@@ -432,6 +449,39 @@ func main() {
 	})
 	fmt.Printf("   两次分发：被注销的监听器触发 %d 次，分发中新增的监听器触发 %d 次\n", removed, added)
 	fmt.Printf("   递归分发下 Once 监听器触发 %d 次\n", onceCount)
+
+	// ---------------------------------------------------------------------------
+	// 上游 spec 层的 Go 表达：入口即 spec，提供 path/state 与 spec 服务；
+	// Config 在入口上下文中求值；Settled 给出稳定态快照；EmitErr 让一个
+	// 监听器抛错之后，其余监听器仍执行并聚合错误。
+	// ---------------------------------------------------------------------------
+
+	fmt.Println("\n== 上游跟进：入口上下文 / Settled / EmitErr ==")
+	if _, err := loader.Create(cordis.EntryOptions{ID: "probe", Name: "probe", Config: "x"}, "", -1); err != nil {
+		fmt.Println("   probe create:", err)
+	} else if e, err := loader.Tree().Resolve("probe"); err == nil {
+		state, _ := e.State()
+		var path []string
+		for _, p := range e.Path() {
+			path = append(path, p.Options().ID)
+		}
+		settled, ok := e.Fiber().Settled()
+		fmt.Printf("   entry state=%s path=%v settled=%v/%v\n", state, path, ok, settled.State)
+	}
+	app.DoSync(func(ctx *cordis.Context) {
+		if _, err := ctx.On("demo/probe", func(*cordis.Context, ...any) any {
+			panic("listener boom")
+		}); err != nil {
+			fmt.Println("   on:", err)
+		}
+		if _, err := ctx.On("demo/probe", func(*cordis.Context, ...any) any {
+			fmt.Println("   后一个监听器仍然执行")
+			return nil
+		}); err != nil {
+			fmt.Println("   on:", err)
+		}
+		fmt.Printf("   EmitErr: %v\n", ctx.EmitErr("demo/probe"))
+	})
 
 	// ---------------------------------------------------------------------------
 	// 关闭：沿效果链级联回收——全部组件按依赖逆序完全还原环境。

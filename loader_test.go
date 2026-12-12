@@ -990,6 +990,114 @@ func TestLoaderPatchKeepsOtherFields(t *testing.T) {
 	}
 }
 
+// 上游 spec.state / spec.path() / ctx.spec 的 Go 化：入口暴露状态与
+// 祖先链，并把最近的入口作为 "spec" 虚拟服务提供给自己和后代。
+func TestLoaderEntryStatePathAndSpecService(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	h.plugins["leaf"] = &cordis.Component{
+		Name:  "leaf",
+		Apply: func(*cordis.Context, any) error { return nil },
+	}
+	h.loader.Load([]cordis.EntryOptions{{
+		ID: "g", Name: "group", Group: true, Config: []cordis.EntryOptions{
+			{ID: "c", Name: "leaf"},
+		},
+	}})
+
+	leaf, err := h.loader.Tree().Resolve("g:c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := leaf.State(); !ok || st != cordis.StateActive {
+		t.Fatalf("entry state: %v, %v", st, ok)
+	}
+	path := leaf.Path()
+	if len(path) != 2 || path[0].Options().ID != "g" || path[1] != leaf {
+		t.Fatalf("entry path: %v", path)
+	}
+	ctx := leaf.Context()
+	if ctx == nil || ctx.Spec() != leaf {
+		t.Fatalf("spec service view: %v", ctx)
+	}
+	if got, ok := ctx.Get("spec"); !ok || got != leaf {
+		t.Fatalf("ctx.Get(spec): %v, %v", got, ok)
+	}
+	group, err := h.loader.Tree().Resolve("g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := group.State(); ok {
+		t.Fatal("group entry must not expose a business fiber state")
+	}
+
+	disabled := true
+	if err := h.loader.Patch("g:c", cordis.EntryPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := leaf.State(); ok {
+		t.Fatal("disabled entry must report no running state")
+	}
+}
+
+// 上游 SpecRuntime 的关键顺序：隔离先于配置求值，且求值发生在
+// 实例的上下文中（能看到已解析的依赖与 spec）。Go 侧用
+// Component.Config 表达，每次加载/重载都在 Validate 之前执行。
+func TestLoaderConfigEvaluatedInEntryContext(t *testing.T) {
+	h := newLoaderHarness(t)
+	defer h.close()
+
+	h.plugins["svc"] = &cordis.Component{
+		Name: "svc",
+		Apply: func(ctx *cordis.Context, config any) error {
+			_, err := ctx.Provide("db", config, nil)
+			return err
+		},
+	}
+	var evaluated []string
+	var applied string
+	h.plugins["cfg"] = &cordis.Component{
+		Name: "cfg",
+		Config: func(ctx *cordis.Context, config any) (any, error) {
+			entry := ctx.Spec()
+			if entry == nil {
+				return nil, fmt.Errorf("missing spec service")
+			}
+			if got, ok := ctx.Get("spec"); !ok || got != entry {
+				return nil, fmt.Errorf("spec service mismatch: %v", got)
+			}
+			db, ok := ctx.Get("db")
+			if !ok {
+				return nil, fmt.Errorf("db not resolved during config evaluation")
+			}
+			evaluated = append(evaluated, fmt.Sprint(db))
+			return fmt.Sprintf("%v/%v", config, db), nil
+		},
+		Apply: func(_ *cordis.Context, config any) error {
+			applied = fmt.Sprint(config)
+			return nil
+		},
+	}
+
+	h.loader.Load([]cordis.EntryOptions{
+		{ID: "db-a", Name: "svc", Config: "A", Isolate: map[string]any{"db": "@a"}},
+		{ID: "db-b", Name: "svc", Config: "B", Isolate: map[string]any{"db": "@b"}},
+		{ID: "c", Name: "cfg", Config: "x", Inject: map[string]any{"db": nil}, Isolate: map[string]any{"db": "@a"}},
+	})
+	if applied != "x/A" || fmt.Sprint(evaluated) != fmt.Sprint([]string{"A"}) {
+		t.Fatalf("config evaluation: applied=%q evaluated=%v", applied, evaluated)
+	}
+
+	isolate := map[string]any{"db": "@b"}
+	if err := h.loader.Patch("c", cordis.EntryPatch{Isolate: &isolate}); err != nil {
+		t.Fatal(err)
+	}
+	if applied != "x/B" || fmt.Sprint(evaluated) != fmt.Sprint([]string{"A", "B"}) {
+		t.Fatalf("config re-evaluation after isolate: applied=%q evaluated=%v", applied, evaluated)
+	}
+}
+
 // BenchmarkLoaderLoad 度量声明式协调的吞吐：每个入口一次
 // 实例化 + 索引登记（H-1 修复后不再受固定队列容量限制）。
 func BenchmarkLoaderLoad(b *testing.B) {

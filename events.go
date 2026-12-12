@@ -1,6 +1,7 @@
 package cordis
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -180,6 +181,23 @@ func (e *Events) Emit(ctx *Context, name string, args ...any) {
 		}
 		e.invoke(ctx, name, h, args)
 	}
+}
+
+// EmitErr 与 Emit 同序执行全部监听器，但收集每个监听器的 panic
+// 并在末尾用 errors.Join 聚合返回。上游 #396/#397 要求「先跑完所有
+// 监听器，再统一抛错」；Go 侧保留 Emit 的兼容签名，错误处理走这里。
+func (e *Events) EmitErr(ctx *Context, name string, args ...any) error {
+	e.observe(ctx, "emit", name, args)
+	var errs []error
+	for _, h := range e.hooksOf(name, ctx.eventFilter) {
+		if h.removed {
+			continue
+		}
+		if _, err := call(h, ctx, args); err != nil {
+			errs = append(errs, fmt.Errorf("event %q listener: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // EmitFiltered 以显式过滤规则分发事件。

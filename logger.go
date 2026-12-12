@@ -142,7 +142,7 @@ func (l *Logger) log(level LogLevel, format string, args ...any) {
 		Text:      fmt.Sprintf(format, args...),
 		FiberName: l.fiber,
 		UID:       l.uid,
-	}, l.level)
+	}, l.level, false)
 }
 
 // LoggerService 日志服务，挂载于根上下文。
@@ -153,6 +153,14 @@ type LoggerService struct {
 	seqMessage int
 	buffer     []LogMessage
 	bufferSize int
+	// failures 跟踪每个出口最近的连续失败（对应上游 _states）：
+	// success 为最近一次成功投递的消息序号，reported 为最近一次上报失败的序号。
+	failures map[*Exporter]*exporterFailure
+}
+
+type exporterFailure struct {
+	success  int
+	reported int
 }
 
 // defaultExporterID 固定为默认出口（stderr）的槽位，
@@ -164,6 +172,7 @@ func newLoggerService() *LoggerService {
 		exporters:  make(map[int]*Exporter, 2),
 		seq:        defaultExporterID,
 		bufferSize: DefaultBufferSize,
+		failures:   make(map[*Exporter]*exporterFailure),
 	}
 	s.exporters[defaultExporterID] = &Exporter{
 		Levels: map[string]LogLevel{"": LevelInfo},
@@ -338,7 +347,7 @@ func (s *LoggerService) Debug(format string, args ...any) {
 // "无 levels 的出口"（缓冲）与"出口级覆盖"的组合语义。
 //
 // 出口回调在锁外调用：出口自身再打日志（或注销自己）都不会死锁。
-func (s *LoggerService) emit(m LogMessage, base LogLevel) {
+func (s *LoggerService) emit(m LogMessage, base LogLevel, report bool) {
 	s.mu.Lock()
 	s.seqMessage++
 	m.Seq = s.seqMessage
@@ -357,12 +366,71 @@ func (s *LoggerService) emit(m LogMessage, base LogLevel) {
 	}
 	s.mu.Unlock()
 
+	// 上游 logger 失败隔离：单个出口的 levels / export 失败不得影响
+	// 其它出口；连续失败只上报一次，中间有成功投递才重新上报。
+	var failures []error
 	for _, e := range exporters {
-		if m.Level > e.threshold(m.Name, base) {
-			continue
-		}
-		e.Export(m)
+		func() {
+			defer func() {
+				if r := recover(); r != nil && !report {
+					if s.shouldReportFailure(e, m.Seq) {
+						failures = append(failures, fmt.Errorf("logger exporter failure: %v", r))
+					}
+				}
+			}()
+			if m.Level > e.threshold(m.Name, base) {
+				return
+			}
+			e.Export(m)
+			if !report {
+				s.markExporterSuccess(e, m.Seq)
+			}
+		}()
 	}
+	for _, err := range failures {
+		s.reportError(err)
+	}
+}
+
+func (s *LoggerService) exporterState(e *Exporter) *exporterFailure {
+	st := s.failures[e]
+	if st == nil {
+		st = &exporterFailure{}
+		s.failures[e] = st
+	}
+	return st
+}
+
+func (s *LoggerService) markExporterSuccess(e *Exporter, seq int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.exporterState(e); seq > st.success {
+		st.success = seq
+	}
+}
+
+func (s *LoggerService) shouldReportFailure(e *Exporter, seq int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.exporterState(e)
+	if st.reported == 0 {
+		st.reported = seq
+		return true
+	}
+	if st.reported < st.success && st.success < seq {
+		st.reported = seq
+		return true
+	}
+	return false
+}
+
+// reportError 以 report=true 派发，避免报告本身失败再次递归上报。
+func (s *LoggerService) reportError(err error) {
+	s.emit(LogMessage{
+		Name:  "logger",
+		Level: LevelError,
+		Text:  err.Error(),
+	}, LevelInfo, true)
 }
 
 // Logger 返回根上下文上的日志服务（= 未命名日志器的宿主）。
