@@ -166,7 +166,7 @@ import cordis "github.com/corecraft-io/cordis"
 
 ```
 // go.work
-go 1.22
+go 1.27.5
 
 use (
     ./cordis
@@ -492,7 +492,7 @@ stateDiagram-v2
 
 `go test ./...` → **117 项全部通过**；`go test -race ./...` 无竞态报告；另有 5 个基准（`-bench .`）。
 
-CI（`.github/workflows/ci.yml`）在 **Go 1.22.x**（`go.mod` 声明的最低版本）与 **stable** 两档上执行：`gofmt -l` 零差异、`go vet`、`go build`、`go test -race`、基准运行、`go run ./example` 冒烟。
+CI（`.github/workflows/ci.yml`）在 **Go 1.27.5**（`go.mod` 声明的最低版本）与 **stable** 两档上执行：`gofmt -l` 零差异、`go vet`、`go build`、`go test -race`、基准运行、`go run ./example` 冒烟。
 
 **核心运行时（`cordis_test.go`，64 项）**
 

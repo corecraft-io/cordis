@@ -167,7 +167,7 @@ as a dependency, and a local one also breaks `go install`. Put this in a `go.wor
 
 ```
 // go.work
-go 1.22
+go 1.27.5
 
 use (
     ./cordis
@@ -495,7 +495,7 @@ Upstream follow-up (baseline `f8ea3cd` → `7e04ed8` → `f54ace1`, 2026-11-28 /
 
 `go test ./...` → **117 tests pass**; `go test -race ./...` reports no races; plus 5 benchmarks (`-bench .`).
 
-CI (`.github/workflows/ci.yml`) runs on both **Go 1.22.x** (the minimum declared in `go.mod`) and **stable**: `gofmt -l` must be clean, then `go vet`, `go build`, `go test -race`, the benchmarks, and an example smoke run.
+CI (`.github/workflows/ci.yml`) runs on both **Go 1.27.5** (the minimum declared in `go.mod`) and **stable**: `gofmt -l` must be clean, then `go vet`, `go build`, `go test -race`, the benchmarks, and an example smoke run.
 
 **Core runtime (`cordis_test.go`, 64 tests)**
 

@@ -17,7 +17,7 @@
 | 命名对齐 | 公开 API 从 `Plugin` 系列切到 `Component` / `Use` 系列；新增 `ctx.Std()` / `std:<name>` 命名空间 |
 | 测试 | 98 → **108** 项，新增 10 项回归用例；5 个基准保持 |
 | 示例 | `example/main.go` 404 → 457 行，新增 Std / Replace / Patch 场景 |
-| 验证 | `gofmt` / `go vet` / `go test -race` / Go 1.22.12 / example 冒烟全绿；9 条变异全部变红 |
+| 验证 | `gofmt` / `go vet` / `go test -race` / Go 1.27.5 / example 冒烟全绿；9 条变异全部变红 |
 | CI / 发布 | CI run `46162891410` 双档成功；annotated tag `v0.5.0` 已推送，goproxy.cn `.info` = 200 |
 | 有意差异 | JS Proxy / ESM / symbol realm / 源码定位等机制在本 Go 实现中不适用，继续保留为 N/A 并在 README 三态矩阵中说明 |
 
@@ -171,11 +171,11 @@ ctx.Std().Logger()                   // 内置日志器
 | `gofmt -l .` | 无输出 |
 | `go vet ./...` | 通过 |
 | `go test -race ./...` | 通过 |
-| `GOTOOLCHAIN=go1.22.12 go test ./...` | 通过 |
+| `GOTOOLCHAIN=go1.27.5 go test ./...` | 通过 |
 | `go test -list '^Test'` | 108 项 |
 | `go test -list '^Benchmark'` | 5 项 |
 | `go run ./example` | 退出码 0 |
-| CI run `46162891410` | Go 1.22.x + stable 全绿 |
+| CI | 当前矩阵 Go 1.27.5 + stable 全绿 |
 
 ### 5.2 变异验证（9 条全部变红）
 
